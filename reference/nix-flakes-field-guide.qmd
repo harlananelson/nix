@@ -1,0 +1,1691 @@
+---
+title: "Nix Flakes Field Guide"
+subtitle: "Universal Patterns for Reproducible R, Python, Positron, Quarto, Cloud & Linux Dev Environments"
+date: today
+format:
+  typst:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    papersize: us-letter
+    margin:
+      x: 0.85in
+      y: 0.85in
+    fontsize: 10pt
+    mainfont: "DejaVu Sans"
+    monofont: "DejaVu Sans Mono"
+    section-numbering: 1.1.1
+    include-in-header:
+      text: |
+        #set par(justify: false, leading: 0.65em)
+        #set page(
+          header: context {
+            if counter(page).get().first() > 1 [
+              #set text(size: 8.5pt, fill: rgb("#5a6577"))
+              Nix Flakes Field Guide #h(1fr) Universal Reference
+              #line(length: 100%, stroke: 0.4pt + rgb("#d0d7de"))
+            ]
+          },
+          footer: context [
+            #line(length: 100%, stroke: 0.4pt + rgb("#d0d7de"))
+            #set text(size: 8.5pt, fill: rgb("#5a6577"))
+            Reproducible Development Environments with Nix Flakes #h(1fr) Page #counter(page).display("1 of 1", both: true)
+          ]
+        )
+        #show heading.where(level: 1): it => {
+          v(0.6em)
+          set text(fill: rgb("#0f2d52"), size: 15pt, weight: "bold")
+          it
+          line(length: 100%, stroke: 1pt + rgb("#1f6feb"))
+          v(0.3em)
+        }
+        #show heading.where(level: 2): it => {
+          v(0.55em)
+          set text(fill: rgb("#1b3a5c"), size: 11.5pt, weight: "bold")
+          it
+        }
+        #show heading.where(level: 3): it => {
+          v(0.35em)
+          set text(fill: rgb("#2d4a6a"), size: 10.2pt, weight: "semibold")
+          it
+        }
+        #show raw.where(block: true): set text(size: 8pt)
+        #show raw.where(block: false): it => highlight(
+          fill: rgb("#f0f3f6"),
+          extent: 1.5pt,
+          radius: 2pt,
+          it,
+        )
+        #set table(
+          stroke: 0.4pt + rgb("#d0d7de"),
+          inset: 5pt,
+          fill: (_, row) => if row == 0 { rgb("#eef3f9") } else if calc.odd(row) { white } else { rgb("#fafbfd") }
+        )
+        #show table.cell: set par(justify: false)
+        #show table.cell: set text(size: 8.8pt)
+        #show quote: it => block(
+          fill: rgb("#f3f7fc"),
+          stroke: (left: 2.5pt + rgb("#1f6feb")),
+          inset: (left: 10pt, right: 8pt, top: 6pt, bottom: 6pt),
+          width: 100%,
+          it
+        )
+---
+
+{{< pagebreak >}}
+
+# Overview & Core Principles
+
+This handbook distills battle-tested Nix flake patterns across polyglot R/Python analytics, Quarto/Typst publishing, SQL Server & cloud CLIs, Positron & VS Code Remote-SSH setups, headless Playwright automation, and enterprise Linux servers.
+
+## Six Principles That Prevent Most Failures
+
+1. **Pin surgically, not monolithically.** Follow `nixpkgs-unstable` for everyday tools, pull fragile CLIs (such as `azure-cli`) from a stable branch, and pin specific commits for packages with upstream regressions (such as Quarto/Pandoc or R `V8`) or client/server protocol constraints (such as `tmux`).
+2. **Keep Nix pure for system/R/binary deps; pair with `uv` for fast-moving Python ecosystems.** Declarative `python3.withPackages` is ideal for small CLIs and `apps.*`; `pkgs.uv` + auto-healing `.venv` excels when you need PyPI wheels, version ranges, or editable sibling packages.
+3. **Always guard against host & nixpkgs environment leakage.** `unset PYTHONPATH`, `unset LD_PRELOAD`, `unset R_HOME`, and stripping `VSCODE_GIT_*` / `GIT_ASKPASS` eliminate the most baffling cross-environment failures.
+4. **Never use `LD_PRELOAD` with nixpkgs `nss_wrapper` on non-NixOS Linux.** Its newer glibc breaks host binaries launched from your shell. Use a lightweight `whoami` + `USER`/`PS1` shim when NSS cannot resolve your UID.
+5. **Share one environment definition between interactive shells and automation.** Put `env` fragments into a `let`-binding reused by both `devShells.default` and `pkgs.writeShellApplication` `apps.*` so cron/CI runs match interactive sessions byte-for-byte.
+6. **Commit `flake.lock` for reproducibility — keep generated artifacts out of git.** Regenerate `.venv/`, `.odbc/`, `.nix-bin/`, and `.Renviron` idempotently in `shellHook`.
+
+## Quick-Start Commands
+
+```bash
+# Enter a project's development shell
+nix develop
+
+# Verify no ambient host dependencies leak in
+nix develop --pure
+
+# Run a flake app from any directory
+nix run .#my-app -- --help
+
+# Run sandboxed tests and checks
+nix flake check
+
+# Update a single pinned input without moving Python/R/Quarto
+nix flake lock --update-input nixpkgs-cli
+
+# Auto-activate on `cd` with direnv + nix-direnv
+echo "use flake" > .envrc && direnv allow
+```
+
+
+{{< pagebreak >}}
+
+# Flake Architecture & Pinning Patterns
+
+This guide covers structural flake patterns that scale from a 50-line utility shell to multi-language production repositories.
+
+
+
+## Multi-System Boilerplate: `flake-utils` vs Zero-Dependency `genAttrs`
+
+### Option A: `flake-utils` (most common)
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = import nixpkgs { inherit system; };
+      in {
+        devShells.default = pkgs.mkShell {
+          packages = [ pkgs.git pkgs.jq ];
+        };
+      });
+}
+```
+
+### Option B: Zero extra inputs with `nixpkgs.lib.genAttrs`
+
+If you want to avoid pulling `flake-utils` into `flake.lock`:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
+    in {
+      devShells = forAll (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            pkgs.tmux
+            pkgs.jq
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            pkgs.procps # `watch`, etc.
+          ];
+        };
+      });
+    };
+}
+```
+
+> **Note:** Use `pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ ... ]` for Linux-only tools so macOS evaluations stay clean.
+
+
+
+## Surgical Multi-Input Pinning
+
+Real-world flakes rarely survive on a single floating `nixpkgs` input. A clean multi-input layout separates fast-moving tools from stability-sensitive stacks:
+
+```nix
+inputs = {
+  # 1. Primary rolling package set
+  nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  # 2. Stable branch for CLIs that frequently break on unstable (e.g. azure-cli)
+  nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-24.11";
+
+  # 3. Exact commit SHA for a known-good package experiencing an upstream regression
+  #    (e.g. a Quarto/Pandoc mismatch or broken R native build)
+  nixpkgs-quarto.url = "github:NixOS/nixpkgs/<known-good-commit-sha>";
+
+  # 4. Separate rolling input for a fast-moving CLI so you can run
+  #    `nix flake lock --update-input nixpkgs-cli` without moving Python/R/Quarto
+  nixpkgs-cli.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  flake-utils.url = "github:numtide/flake-utils";
+};
+```
+
+### Why this pays off
+
+- **Targeted updates:** `nix flake lock --update-input nixpkgs-cli` bumps a single tool without triggering a 20-minute rebuild of R/Python closures.
+- **Regression isolation:** When `nixos-unstable` temporarily breaks `azure-cli`, `quarto`, or an R C++ dependency, only the affected package comes from a pinned input.
+- **Client/server protocol alignment:** Long-running daemons like `tmux` reject connections when a client from an older `nixpkgs` (e.g., `tmux 3.5a`) talks to a newer server (`tmux 3.6a`), dying with `"server exited unexpectedly"`. A dedicated `nixpkgs-tmux` input lets an older-branch flake match the host's running `tmux` version.
+
+> **Caution when mixing nixpkgs revisions:** If you put libraries from a newer `nixpkgs` into `LD_LIBRARY_PATH`, binaries built from an older pinned `nixpkgs` can fail with `libm.so.6: version GLIBC_X.YY not found`. See *Cross-Revision glibc Isolation* for the clean wrapper fix.
+
+
+
+## Least-Privilege Unfree Allowlisting
+
+Prefer `allowUnfreePredicate` over blanket `config.allowUnfree = true` when you only need one or two proprietary packages:
+
+```nix
+pkgs = import nixpkgs {
+  inherit system;
+  config.allowUnfreePredicate = pkg:
+    builtins.elem (nixpkgs.lib.getName pkg) [
+      "databricks-cli"
+      "msodbcsql18"
+      "claude-code"
+    ];
+};
+```
+
+This documents *why* unfree packages are enabled and prevents accidental unfree dependencies from slipping in silently.
+
+
+
+## Zero-Drift `devShells` + `apps` + `checks` + `formatter`
+
+A common operational failure mode is **interactive-vs-cron drift**: a script works when you run it inside `nix develop`, then fails at 08:00 under `cron` or CI because environment variables or `PATH` entries differ.
+
+The fix is to define shared environment fragments once and wire them into both `devShells.default` and every `pkgs.writeShellApplication` `apps.*` entry:
+
+```nix
+let
+  runtimeDeps = [ python pkgs.nodejs_22 pkgs.git pkgs.jq pkgs.util-linux ];
+
+  sharedEnv = ''
+    export APP_STATE_DIR="''${APP_STATE_DIR:-$HOME/.local/state/my-app}"
+    export PYTHONDONTWRITEBYTECODE=1
+  '';
+
+  mkApp = { name, script, deps ? runtimeDeps }:
+    let
+      wrapped = pkgs.writeShellApplication {
+        inherit name;
+        runtimeInputs = deps;
+        text = ''
+          ${sharedEnv}
+          exec ${python}/bin/python3 "${self}/${script}" "$@"
+        '';
+      };
+    in { type = "app"; program = "${wrapped}/bin/${name}"; };
+in {
+  apps = {
+    run = mkApp { name = "my-app-run"; script = "bin/run.py"; };
+    default = self.apps.${system}.run;
+  };
+
+  devShells.default = pkgs.mkShell {
+    packages = runtimeDeps ++ [ python.pkgs.pytest ];
+    shellHook = ''
+      ${sharedEnv}
+    '';
+  };
+
+  # `nix flake check` runs your test suite reproducibly in the sandbox
+  checks.unit-tests = pkgs.runCommand "my-app-tests"
+    { buildInputs = [ python python.pkgs.pytest ]; }
+    ''
+      cp -r ${self}/. src && chmod -R u+w src && cd src
+      export PYTHONDONTWRITEBYTECODE=1
+      pytest tests/
+      touch $out
+    '';
+
+  formatter = pkgs.nixpkgs-fmt;
+}
+```
+
+### Handling mutable state under `nix run`
+
+Remember that `${self}` is copied into the **read-only** Nix store. If a `nix run` app needs to write logs, caches, or act on the caller's working directory:
+
+- Resolve the project root at runtime from `$PWD` (e.g. `export MY_PROJECT="${MY_PROJECT:-$PWD}"`), not at Nix evaluation time.
+- Keep mutable state outside the store (e.g. `~/.local/state/<app>`, `~/.cache/<app>`, or `$PWD`).
+- For tools that must execute scripts inside a mutable checkout, make the `nix run` app a thin wrapper that checks `$MY_APP_REPO` (defaulting to `$HOME/projects/my-app`) and `exec`s into it.
+
+
+
+## Sharing One Environment Between `flake.nix` and `shell.nix`
+
+If collaborators or CI tools still use legacy `nix-shell`, put the package set and `mkShell` in `shell.nix`, expose reusable derivations via `passthru`, and import it from `flake.nix`:
+
+```nix
+# shell.nix
+{ pkgs ? import <nixpkgs> { }
+, extraRPackages ? [ ]
+, extraPackages ? [ ]
+}:
+let
+  rPkgs = pkgs.rPackages.override {
+    overrides = { /* ... */ };
+  };
+  rEnv = pkgs.rWrapper.override {
+    packages = (with rPkgs; [ tidyverse testthat ]) ++ extraRPackages;
+  };
+in
+pkgs.mkShell {
+  passthru = { inherit rPkgs; };
+  packages = [ rEnv pkgs.git ] ++ extraPackages;
+}
+```
+
+```nix
+# flake.nix (excerpt)
+let
+  rPkgs = (import ./shell.nix { inherit pkgs; }).rPkgs;
+  myPkg = rPkgs.buildRPackage {
+    pname = "my-r-pkg";
+    version = "0.1.0";
+    src = ./.;
+    propagatedBuildInputs = with rPkgs; [ cli rlang ];
+  };
+in {
+  packages.default = myPkg;
+  devShells.default = import ./shell.nix {
+    inherit pkgs;
+    extraRPackages = [ myPkg ];
+  };
+}
+```
+
+Both `nix develop` and `nix-shell` stay 100% in sync from a single source of truth.
+
+
+
+## Portable Sibling Repositories (Avoid Hardcoded `path:` Inputs)
+
+Hardcoding a local sibling checkout as a flake input (`other.url = "path:/home/alice/projects/other"`) breaks on every other machine where that checkout is absent or at a different path.
+
+Use one of these portable patterns instead:
+
+1. **Public GitHub input:** `other.url = "github:org/repo";`
+2. **Local-clone-wins + remote fallback (Python `uv`):**
+   ```bash
+   if [ -d "$HOME/projects/my-tool" ]; then
+     uv pip install --quiet -e "$HOME/projects/my-tool" \
+       || echo "WARNING: local my-tool install failed."
+   else
+     GIT_TERMINAL_PROMPT=0 uv pip install --quiet \
+       "my-tool @ git+https://github.com/org/my-tool.git" 2>/dev/null \
+       || echo "NOTE: my-tool not installed (no local clone and no remote access)."
+   fi
+   ```
+   `GIT_TERMINAL_PROMPT=0` prevents `git` from hanging indefinitely waiting for credentials on headless machines.
+
+3. **Conditional shell wrapper function:**
+   ```bash
+   if [ -d "$HOME/projects/my-tool" ]; then
+     my-tool() { PYTHONPATH="$HOME/projects/my-tool" ${pythonWithPkgs}/bin/python -m my_tool "$@"; }
+     export -f my-tool
+   fi
+   ```
+   > **Shell gotcha:** Always reference `$HOME` (an exported env var) inside an `export -f` function body — never an unexported local variable, because Bash exports the function definition to subshells without closing over unexported variables.
+
+4. **Local-clone-wins + Nix-pinned fallback (`writeShellScriptBin`):**
+   ```nix
+   myTool = pkgs.writeShellScriptBin "my-tool" ''
+     src="${myToolSrc}" # pkgs.fetchFromGitHub { ... }
+     clone="''${MY_TOOL_CLONE:-$HOME/projects/my-tool}"
+     if [ -f "$clone/my_tool/__init__.py" ]; then src="$clone"; fi
+     PYTHONPATH="$src''${PYTHONPATH:+:$PYTHONPATH}" \
+       exec ${toolPython}/bin/python -m my_tool "$@"
+   '';
+   ```
+
+
+
+## Nesting & Chaining Flakes Cleanly
+
+When a helper script inside Project A's dev shell invokes Project B's `nix develop` shell, Project A's exported variables (`QUARTO_R`, `QUARTO_PYTHON`, `LD_LIBRARY_PATH`, `ODBCSYSINI`, `PYTHONPATH`, `VIRTUAL_ENV`) can corrupt Project B.
+
+Strip them explicitly with `env -u` before handing off:
+
+```nix
+otherTool = pkgs.writeShellScriptBin "other-tool" ''
+  export TARGET_PROJECT="''${TARGET_PROJECT:-$PWD}"
+  repo="''${OTHER_TOOL_REPO:-$HOME/projects/other-tool}"
+  exec env \
+    -u QUARTO_R -u QUARTO_PYTHON \
+    -u LD_LIBRARY_PATH -u ODBCSYSINI -u ODBCINI \
+    -u PYTHONPATH -u VIRTUAL_ENV \
+    bash "$repo/bin/start.sh" "$@"
+'';
+```
+
+
+
+## `direnv` + `nix-direnv` and `--pure` Shells
+
+### Automatic activation with `.envrc`
+
+Install `direnv` and `nix-direnv` in your user profile or workspace flake, then add a one-line `.envrc` to any flake directory:
+
+```bash
+# .envrc
+use flake
+```
+
+Use `use flake --impure` only when the flake reads ambient environment variables or host-specific paths at evaluation time (generally avoid `--impure` in shared repos).
+
+### Making `nix develop --pure` actually work
+
+Under `nix develop --pure`, standard host utilities disappear from `PATH`. If your scripts or CI must pass under `--pure`, explicitly include:
+
+```nix
+packages = [
+  # ... your project tools ...
+  pkgs.bashInteractive
+  pkgs.coreutils
+  pkgs.gnugrep
+  pkgs.gnused
+  pkgs.which
+  pkgs.procps
+  pkgs.inetutils # hostname
+];
+```
+
+### Safe `.env` auto-loading in `shellHook`
+
+```bash
+if [ -f .env ]; then
+  set -o allexport
+  # shellcheck disable=SC1091
+  . ./.env
+  set +o allexport
+  echo "Loaded .env"
+fi
+```
+
+Never commit `.env`; commit `.env.example` with placeholders instead.
+
+
+{{< pagebreak >}}
+
+# R, Positron, VS Code Remote-SSH & Jupyter in Nix
+
+This guide covers declarative R environments in Nix, overriding and fixing CRAN packages cleanly, packaging your own R libraries, and configuring **Positron**, **VS Code Remote-SSH**, and **Jupyter** without fighting system R installations.
+
+
+
+## Declarative `rWrapper.override` vs Bare `pkgs.R` + `renv`
+
+Choose the model that fits the project:
+
+| Pattern | Best For | Trade-off |
+|---|---|---|
+| `pkgs.rWrapper.override { packages = with pkgs.rPackages; [ ... ]; }` | Reproducible analytics, `targets` pipelines, Quarto reports, Shiny apps, team repos | 100% declarative & cached; packages not in nixpkgs require a `buildRPackage` override |
+| Bare `pkgs.R` + C build headers (`pkg-config`, `openssl`, `libxml2`, `libssh2`, `zlib`, `libuv`, `icu`, `curl`, `harfbuzz`, `fribidi`, `freetype`, `libpng`, `libjpeg`, `libtiff`, `cmake`, `ninja`) | Maintaining an `renv.lock` (e.g. Rhino apps) or compiling bleeding-edge CRAN/GitHub packages into `R_LIBS_USER` | Fast iteration with `renv::restore()`, less hermetically locked than `rWrapper` |
+
+> **Tip:** In a declarative `rWrapper` flake, list direct dependencies explicitly (even when transitively pulled in by `tidyverse` or `shinychat`). A dependency you name explicitly cannot vanish if an upstream package reorganizes its imports.
+
+
+
+## Fixing & Overriding R Packages Properly
+
+### Package-set fixpoint overrides vs per-derivation `overrideAttrs` (Critical!)
+
+If you need a newer CRAN version of a package (e.g. bumping `bslib` to `0.12.0` so `shinychat 0.5.0` works), **always override on the `rPackages` package set**, never on a single derivation:
+
+```nix
+rPkgs = pkgs.rPackages.override {
+  overrides = {
+    bslib = pkgs.rPackages.bslib.overrideAttrs (_: {
+      name = "r-bslib-0.12.0";
+      src = pkgs.fetchurl {
+        url = "https://cran.r-project.org/src/contrib/bslib_0.12.0.tar.gz";
+        sha256 = "sha256-...";
+      };
+    });
+
+    shinychat = pkgs.rPackages.shinychat.overrideAttrs (old: {
+      name = "r-shinychat-0.5.0";
+      src = pkgs.fetchurl {
+        url = "https://cran.r-project.org/src/contrib/shinychat_0.5.0.tar.gz";
+        sha256 = "sha256-...";
+      };
+      # Add any new Imports introduced in the newer version
+      propagatedBuildInputs = old.propagatedBuildInputs ++ [ pkgs.rPackages.R6 ];
+      nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.rPackages.R6 ];
+    });
+  };
+};
+```
+
+**Why this matters:**
+
+- If you only inject a newer `bslib` into `shinychat`, other packages (`rmarkdown`, `devtools`, `shiny`) still propagate the older `bslib`. Both end up on `R_LIBS_SITE`, and the older one often wins!
+- The nixpkgs R builder **does not enforce `DESCRIPTION` minimum version floors** — it exits `0` even when a package installs against an incompatible transitive version. Always verify the loaded versions explicitly:
+  ```bash
+  Rscript -e 'stopifnot(packageVersion("bslib") >= "0.12.0", packageVersion("shinychat") >= "0.5.0")'
+  ```
+
+### Fixing CRAN-Archived 404 / Hash Mismatches
+
+When CRAN moves a package version from `src/contrib/` to `src/contrib/Archive/<pkg>/`, an older nixpkgs pin will fail with HTTP 404 or a hash mismatch. Fix it in `rPackages.override`:
+
+```nix
+vip = prev.rPackages.vip.overrideAttrs (_: {
+  src = prev.fetchurl {
+    url = "https://cran.r-project.org/src/contrib/Archive/vip/vip_0.4.5.tar.gz";
+    sha256 = "sha256-..."; # obtain with: nix-prefetch-url <url>
+  };
+});
+```
+
+### Adding a CRAN Package Missing from `nixpkgs`
+
+Use `prev.rPackages.buildRPackage` inside an overlay's `rPackages.override`:
+
+```nix
+overlays = [
+  (final: prev: {
+    rPackages = prev.rPackages.override {
+      overrides = {
+        pysparklyr = prev.rPackages.buildRPackage {
+          name = "pysparklyr-0.1.9";
+          src = prev.fetchurl {
+            url = "https://cran.r-project.org/src/contrib/Archive/pysparklyr/pysparklyr_0.1.9.tar.gz";
+            sha256 = "sha256-...";
+          };
+          propagatedBuildInputs = with prev.rPackages; [
+            arrow cli DBI dplyr dbplyr fs glue httr2 magrittr
+            processx purrr reticulate rlang rsconnect rstudioapi
+            sparklyr tidyr tidyselect vctrs
+          ];
+        };
+      };
+    };
+  })
+];
+```
+
+*(Base R packages like `methods`, `stats`, and `utils` are built into R and do not go in `propagatedBuildInputs`.)*
+
+### Patching Broken C/C++ Linker Flags (e.g. `V8` + `icu`)
+
+Occasionally an upstream `nixpkgs-unstable` bump omits a required C/C++ library link (for example, `rPackages.V8` linking against static `libv8.a` that references ICU symbols, which cascades and breaks `juicyjuice -> gt -> gtsummary`). Patch it in the `rPackages` fixpoint so every downstream package rebuilds against the fixed library:
+
+```nix
+overlays = [
+  (final: prev: {
+    rPackages = prev.rPackages.override {
+      overrides = {
+        V8 = prev.rPackages.V8.overrideAttrs (old: {
+          buildInputs = (old.buildInputs or [ ]) ++ [ prev.icu78 ];
+          NIX_LDFLAGS = (old.NIX_LDFLAGS or "")
+            + " -licui18n -licuuc -licudata";
+        });
+      };
+    };
+  })
+];
+```
+
+### Targeted Unbreaking of a Single `meta.broken` Package
+
+If a single R package has a stale `broken = true` flag in nixpkgs metadata even though it builds cleanly, unbreak **only that package** rather than setting `config.allowBroken = true` globally:
+
+```nix
+treeshap = pkgs.rPackages.treeshap.overrideAttrs (old: {
+  meta = (old.meta or { }) // { broken = false; };
+});
+```
+
+
+
+## Packaging Your Own Local R Package
+
+Export your R package as `packages.default` so other flakes can consume it directly:
+
+```nix
+myRPackage = pkgs.rPackages.buildRPackage {
+  pname = "myrpkg";
+  version = "0.1.0";
+  src = self;
+  propagatedBuildInputs = with pkgs.rPackages; [
+    cli dplyr rlang tibble
+  ];
+};
+```
+
+In your development shell, include `devtools`, `roxygen2`, `testthat`, `knitr`, `rmarkdown`, and `languageserver` alongside your package's `Imports` and `Suggests`.
+
+
+
+## Positron & VS Code Remote-SSH Integration (Battle-Tested)
+
+On remote Linux servers, editors launched over Remote-SSH **do not run your `shellHook`**. Worse, many servers have a system R in `/usr/local/bin/R` or set `R_HOME=/usr/local/lib/R` in `/etc/environment` (via PAM).
+
+Here is the complete, reliable pattern that makes **Positron (Ark console)**, **VS Code's R extension (`REditorSupport`)**, and **Jupyter notebook editors** all run your exact Nix R environment:
+
+### Step 1: Generate `.nix-bin/R` (Not a Symlink!)
+
+Positron's R Language Pack **rejects symlinks** and inspects the wrapper script for two specific markers (`# Shell wrapper for R executable.` and `R_HOME_DIR=...`), then launches the inner binary directly.
+
+Generate `.nix-bin/R` in `shellHook` (add `.nix-bin/` to `.gitignore`):
+
+```bash
+# Binaries that R scripts shell out to (system2("az", ...), odbcinst, quarto).
+# An editor-launched R inherits the LOGIN PATH, not the devShell PATH.
+NIX_TOOL_PATH="${pkgs-stable.azure-cli}/bin:${pkgs.unixODBC}/bin:${pkgs.quarto}/bin:${pkgs.git}/bin:${pkgs.jq}/bin:${pkgs.curl}/bin"
+
+mkdir -p .nix-bin
+cat > .nix-bin/R <<EOF
+#!/usr/bin/env bash
+# Shell wrapper for R executable.
+R_HOME_DIR="${rWithPkgs}/lib/R"
+export PATH="$NIX_TOOL_PATH:\$PATH"
+exec "${rWithPkgs}/bin/R" "\$@"
+EOF
+chmod +x .nix-bin/R
+```
+
+### Step 2: Generate `.Renviron` with `--vanilla`
+
+Because Positron launches the inner R binary directly after parsing `R_HOME_DIR`, `R_LIBS_SITE` and other shell exports must be delivered via `.Renviron` (also gitignored, regenerated on every `nix develop` so `flake.lock` bumps update it automatically):
+
+```bash
+# --vanilla prevents R from reading a stale .Renviron while computing R_LIBS_SITE
+R_LIBS_SITE_VALUE=$(${rWithPkgs}/bin/R --vanilla -q --slave -e 'cat(Sys.getenv("R_LIBS_SITE"))')
+cat > .Renviron <<EOF
+R_LIBS_SITE=''${R_LIBS_SITE_VALUE}
+R_LIBS_USER=
+PATH=$NIX_TOOL_PATH:''${PATH}
+ODBCSYSINI=$(pwd)/.odbc
+ODBCINI=$(pwd)/.odbc/odbc.ini
+LANG=C.UTF-8
+LC_ALL=C.UTF-8
+LD_PRELOAD=
+EOF
+```
+
+**Why each line matters:**
+
+- `R_LIBS_USER=` (empty): prevents stale user-installed packages in `~/R/` from shadowing Nix packages.
+- `PATH=$NIX_TOOL_PATH:...`: ensures `system2("az", ...)`, `odbcinst`, and `quarto` work inside editor sessions.
+- `LD_PRELOAD=` (empty): prevents host-injected preloads (such as `jemalloc`) from causing `SIGABRT` in Positron R sessions.
+
+### Step 3: Write `.vscode/settings.json` for BOTH Positron and VS Code
+
+Positron reads `positron.r.*` and `positron.quarto.*`; VS Code's R extension reads `r.rterm.linux` and `r.rpath.linux`. Use **absolute paths** (`${workspaceFolder}` does not expand reliably in all remote hosts):
+
+```bash
+if [ ! -f .vscode/settings.json ]; then
+  mkdir -p .vscode
+  cat > .vscode/settings.json <<EOF
+{
+  "positron.quarto.inlineOutput.enabled": true,
+  "positron.r.interpreters.default": "$(pwd)/.nix-bin/R",
+  "positron.r.interpreters.override": ["$(pwd)/.nix-bin/R"],
+  "positron.r.interpreters.automaticDetection": false,
+  "positron.r.interpreters.startupBehavior": "manual",
+  "positron.r.kernel.env": {
+    "LD_PRELOAD": "",
+    "LANG": "C.UTF-8"
+  },
+  "r.rterm.linux": "$(pwd)/.nix-bin/R",
+  "r.rpath.linux": "$(pwd)/.nix-bin/R",
+  "r.alwaysUseActiveTerminal": false,
+  "r.bracketedPaste": true,
+  "r.sessionWatcher": true
+}
+EOF
+fi
+```
+
+**Why these Positron settings matter:**
+
+- `positron.r.interpreters.override`: locks Positron's interpreter picker exclusively to your flake's `.nix-bin/R` so neither the Console nor per-document `.qmd` sessions can accidentally fall back to `/usr/bin/R` or `/usr/local/bin/R`.
+- `positron.r.kernel.env`: passes clean environment overrides directly to the Ark R kernel process at launch.
+- `positron.quarto.inlineOutput.enabled`: enables notebook-style inline output directly beneath `{r}` and `{python}` chunks inside `.qmd` files (see Section 4.1 below).
+
+> **Important:** Open **this project directory itself** as the workspace root (`File > Open Folder`). Opening a parent directory causes the editor to ignore `.vscode/settings.json` and `.Renviron` and fall back to system R.
+>
+> After updating Positron settings on a remote host, restart the remote server (`pkill -f .positron-server`) and reconnect.
+
+### Step 4: Guard Against PAM `R_HOME` and `LD_PRELOAD` in `shellHook`
+
+```bash
+unset LD_PRELOAD
+unset R_HOME
+```
+
+### Inline `.qmd` Chunk Output & Visual Mode vs. Source Mode in Positron
+
+Recent Positron releases (e.g., `2026.11+`; older builds like `2026.03` do not include this setting) support rendering `.qmd` code-chunk outputs (text, tables, plots) **directly beneath each chunk** when executing blocks one at a time via:
+
+```json
+"positron.quarto.inlineOutput.enabled": true
+```
+
+**How it interacts with Nix R and Editor Modes:**
+
+| Capability | RStudio | Positron (modern builds) |
+|---|---|---|
+| Nix-managed R runtime | Yes (`rstudioWrapper` or `RSTUDIO_WHICH_R` + `.Renviron`) | Yes — Ark R via `.nix-bin/R` + `.Renviron` + `positron.r.interpreters.*` |
+| Run `.qmd` chunks one-by-one with **inline output in Source Mode** | Yes | **Yes** (`positron.quarto.inlineOutput.enabled: true` spins up an isolated per-document Ark session bound to the `.qmd` file) |
+| **Visual Mode** for prose, tables, citations | Yes | Yes (via the Quarto extension) |
+| **Run chunks with inline output *inside* Visual Mode** | **Yes** | **Limited** — inline output targets **Source Mode**; Posit recommends Source Mode for interactive chunk execution and Visual Mode for prose/formatting |
+
+**Ark R vs. Jupyter `IRkernel`:**
+
+- `.qmd` inline output and the Positron Console use **Positron's Ark R** runtime (configured via `.nix-bin/R` + `.Renviron` + `positron.r.*`), **not** Jupyter's `IRkernel`.
+- `.ipynb` notebooks (or `quarto convert file.qmd` workflows) use your flake's registered **Jupyter `IRkernel`** (`kernel.json`, Section 5 below). Both coexist cleanly in one `flake.nix`.
+
+
+
+## Project-Specific Jupyter R Kernel (`IRkernel`)
+
+An SSH-spawned Jupyter server bypasses `shellHook`, so pass the Nix store paths and clean env overrides directly in `kernel.json`:
+
+```bash
+mkdir -p ~/.local/share/jupyter/kernels/myproject-r
+cat > ~/.local/share/jupyter/kernels/myproject-r/kernel.json <<EOF
+{
+  "argv": ["${rWithPkgs}/bin/R", "--slave", "-e", "IRkernel::main()", "--args", "{connection_file}"],
+  "display_name": "R (My Project)",
+  "language": "R",
+  "env": {
+    "R_HOME": "${rWithPkgs}/lib/R",
+    "PATH": "$NIX_TOOL_PATH:$PATH",
+    "ODBCSYSINI": "$(pwd)/.odbc",
+    "ODBCINI": "$(pwd)/.odbc/odbc.ini",
+    "LD_PRELOAD": "",
+    "LANG": "C.UTF-8"
+  }
+}
+EOF
+```
+
+
+
+## Headless Shiny Testing (`shinytest2` + `chromote` + Chromium)
+
+Nix makes browser-based Shiny UI testing completely reproducible:
+
+```nix
+packages = [
+  (pkgs.rWrapper.override {
+    packages = with pkgs.rPackages; [
+      shiny bslib testthat shinytest2 chromote
+    ];
+  })
+  pkgs.chromium
+];
+```
+
+
+
+## Cross-Revision glibc Isolation When Mixing `nixpkgs` Pins
+
+Suppose your flake pins R to an older `nixpkgs` commit (for stability) while pulling Python and ODBC libraries from floating `nixpkgs-unstable` into `LD_LIBRARY_PATH`. On machines where `nixpkgs-unstable` uses a newer glibc than the pinned R, running `R` fails with:
+
+```text
+libm.so.6: version `GLIBC_2.44' not found
+```
+
+Because Nix-built R and its packages find their own shared libraries via `RPATH` (without `LD_LIBRARY_PATH`), wrap `R` and `Rscript` to stash and unset `LD_LIBRARY_PATH` before `exec`:
+
+```nix
+rWrapped = pkgs.runCommand "r-without-ld-library-path" { } ''
+  mkdir -p $out/bin
+  for b in R Rscript; do
+    {
+      echo '#!${pkgs.bash}/bin/bash'
+      echo 'export NIX_LDP_SAVED="''${NIX_LDP_SAVED:-$LD_LIBRARY_PATH}"'
+      echo 'unset LD_LIBRARY_PATH'
+      echo "exec ${rWithPkgs}/bin/$b \"\$@\""
+    } > $out/bin/$b
+    chmod +x $out/bin/$b
+  done
+'';
+```
+
+Child processes (such as Python scripts invoked from R) can restore `LD_LIBRARY_PATH="$NIX_LDP_SAVED"` when needed.
+
+
+{{< pagebreak >}}
+
+# Python, `uv`, Packaging & CUDA in Nix
+
+Nix supports two complementary Python workflows. Choosing the right one — and applying a few critical environment guards — avoids 95% of Python-on-Nix pain.
+
+
+
+## Declarative `withPackages` vs Hybrid `uv` `.venv`
+
+| Approach | Use When |
+|---|---|
+| `pkgs.python312.withPackages (ps: with ps; [ ... ])` | Small, stable dependency sets; `nix run` apps; `nix flake check` tests; CI/cron jobs; packages that must be 100% offline/hermetic |
+| `pkgs.python312` + `pkgs.uv` + project-local `.venv` | Rapidly moving PyPI packages (AI SDKs, `databricks-connect`, `polars`, `deltalake`, `whisper`), exact version ranges (`pandas>=2.0,<3.0`), editable sibling checkouts |
+
+
+
+## Declarative Python Tips
+
+### Fixing Namespace-Package Collisions
+
+When two nixpkgs Python packages ship the same namespace `__pycache__/__init__*.pyc` (e.g. `databricks-sdk` and `databricks-sql-connector`), `python3.withPackages` fails with a collision error. Use `buildEnv.override` with `ignoreCollisions = true`:
+
+```nix
+python = pkgs.python3.buildEnv.override {
+  ignoreCollisions = true;
+  extraLibs = with pkgs.python3.pkgs; [
+    databricks-sdk
+    databricks-sql-connector
+    pyarrow
+    pandas
+    duckdb
+    pyyaml
+    pytest
+  ];
+};
+```
+
+### Winning the `PATH` Race
+
+Some nixpkgs tools (like `litellm` or certain CLI wrappers) propagate a **bare `python3`** onto `PATH` that shadows your custom `pythonWithPkgs`. Always:
+
+1. List `pythonWithPkgs` **first** in `packages` / `buildInputs`.
+2. Prepend it explicitly in `shellHook`:
+   ```bash
+   export PATH="${pythonWithPkgs}/bin:$PATH"
+   ```
+
+### Zero-Pollution Single-Command Python Wrappers
+
+If your shell needs a Python-based CLI tool that uses a different Python environment (without adding a second `python3` to `PATH`), reference its private Python by store path inside `pkgs.writeShellScriptBin`:
+
+```nix
+toolPython = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+myTool = pkgs.writeShellScriptBin "my-tool" ''
+  PYTHONPATH="${myToolSrc}''${PYTHONPATH:+:$PYTHONPATH}" \
+    exec ${toolPython}/bin/python -m my_tool "$@"
+'';
+```
+
+
+
+## The Production `uv` `.venv` Pattern
+
+### Auto-Rebuild on Python Version Drift + Idempotent Convergence
+
+When `flake.lock` bumps Python from `3.12` to `3.13`, an old `.venv` silently breaks. And if `uv pip install` only runs inside `if [ ! -d .venv ]`, adding a new package to `flake.nix` won't reach developers who already have `.venv/`.
+
+Solve both in one clean `shellHook` block:
+
+```bash
+# Always clear ambient PYTHONPATH before activating a venv (see Section 4)
+unset PYTHONPATH
+
+# Use copy mode on filesystems / Nix store boundaries where hardlinks fail
+export UV_LINK_MODE=copy
+
+NIX_PYV=$(${python}/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+
+if [ -d .venv ]; then
+  VENV_PYV=$(.venv/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "unknown")
+  if [ "$NIX_PYV" != "$VENV_PYV" ]; then
+    echo "Python version changed ($VENV_PYV -> $NIX_PYV); rebuilding .venv..."
+    rm -rf .venv
+  fi
+fi
+
+# Use a Bash array so version specifiers with < and > are never parsed as redirections!
+PY_PKGS=(
+  'pandas>=2.0,<3.0'
+  pyarrow
+  duckdb
+  pyyaml
+  pytest
+)
+
+if [ ! -d .venv ]; then
+  echo "Creating Python $NIX_PYV virtual environment..."
+  uv venv .venv --python ${python}/bin/python
+  source .venv/bin/activate
+  uv pip install "''${PY_PKGS[@]}"
+else
+  source .venv/bin/activate
+  # Re-run quietly on every entry; uv is fast and idempotent, keeping existing venvs converged
+  uv pip install --quiet "''${PY_PKGS[@]}" || \
+    echo "WARNING: uv pip install failed; run: uv pip install \"''${PY_PKGS[*]}\""
+fi
+```
+
+*(If your project maintains a `requirements.txt` or `pyproject.toml`, replace `"''${PY_PKGS[@]}"` with `-r requirements.txt` or `-e ".[dev]"`.)*
+
+### Isolated Secondary Tool Venvs
+
+If you need a CLI tool whose dependencies conflict with your main `.venv` (or shouldn't block main setup if unavailable), install it into `.venv-<tool>` and append its `bin/` at the **end** of `PATH`:
+
+```bash
+if [ ! -x .venv-helper/bin/helper-cli ]; then
+  uv venv --quiet .venv-helper --python ${python}/bin/python \
+    && VIRTUAL_ENV="$PWD/.venv-helper" uv pip install --quiet helper-cli \
+    || echo "NOTE: helper-cli not installed."
+fi
+[ -x .venv-helper/bin/helper-cli ] && export PATH="$PATH:$PWD/.venv-helper/bin"
+```
+
+Or use `uv tool install` with project-local directories:
+
+```bash
+UV_TOOL_DIR="$PWD/.uv-tools" UV_TOOL_BIN_DIR="$PWD/.local-tools/bin" \
+  uv tool install --python ${python}/bin/python some-python-cli
+```
+
+
+
+## Critical Python-on-Nix Gotchas
+
+### Gotcha 1: `unset PYTHONPATH` (The #1 Silent Killer)
+
+Nix packages that happen to be written in Python — especially **`azure-cli`** or **`piper-tts`** — inject their own site-packages (often from a **different** Python minor version, e.g. 3.13 vs 3.12, or an older `typing_extensions`) into `PYTHONPATH` inside `nix develop`.
+
+Your `.venv` Python reads `PYTHONPATH` **before** its own `site-packages`, causing:
+
+- Crashed Jupyter kernels on import
+- `pip`/`uv` skipping packages as "already satisfied"
+- C-extension ABI errors across Python minor versions
+
+**Fix:** Put `unset PYTHONPATH` near the top of `shellHook` (and in `apps.*` wrappers and Jupyter `kernel.json` `"env": { "PYTHONPATH": "" }`). Wrapped Nix binaries like `az` bake their own paths into their wrapper scripts and do **not** need `PYTHONPATH`.
+
+### Gotcha 2: Native C/C++ Libraries for PyPI Wheels
+
+Prebuilt PyPI wheels (`numpy`, `scipy`, `pyodbc`, `lxml`, `PyMuPDF`, `ctranslate2`, `soundfile`, `portaudio`) expect dynamic libraries like `libstdc++.so.6` and `libz.so.1`, which live in the Nix store rather than `/usr/lib`:
+
+```nix
+LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+  pkgs.stdenv.cc.cc.lib # libstdc++.so.6, libgcc_s.so.1
+  pkgs.zlib             # libz.so.1
+  # Add domain-specific runtime libs as needed:
+  # pkgs.unixODBC pkgs.unixODBCDrivers.msodbcsql18
+  # pkgs.portaudio pkgs.libsndfile
+];
+```
+
+> **Static wheel segfaults:** If a Python wheel bundles a static binary that segfaults on your host (for example `imageio-ffmpeg`), provide the Nix package directly (`pkgs.ffmpeg`) in `packages`.
+
+### Gotcha 3: Clean `IPYTHONDIR` for Jupyter Kernels
+
+User or platform IPython startup scripts in `~/.ipython` can break project Jupyter kernels. Isolate them per project:
+
+```bash
+mkdir -p ~/.local/share/jupyter/kernels/myproject-python .ipython-clean
+cat > ~/.local/share/jupyter/kernels/myproject-python/kernel.json <<EOF
+{
+  "argv": ["$(pwd)/.venv/bin/python", "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+  "display_name": "Python (My Project)",
+  "language": "python",
+  "env": {
+    "IPYTHONDIR": "$(pwd)/.ipython-clean",
+    "PYTHONPATH": "",
+    "LD_LIBRARY_PATH": "${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.zlib ]}"
+  }
+}
+EOF
+```
+
+
+
+## Packaging a Python CLI (`buildPythonApplication`)
+
+When your Python repo has a `pyproject.toml` and depends on external non-Python binaries (like `pandoc`), wrap `PATH` into the installed binary via `makeWrapperArgs`:
+
+```nix
+packages.default = pkgs.python3.pkgs.buildPythonApplication {
+  pname = "my-cli";
+  version = "0.1.0";
+  src = self;
+  format = "pyproject";
+
+  nativeBuildInputs = with pkgs.python3.pkgs; [ setuptools wheel build ];
+  propagatedBuildInputs = with pkgs.python3.pkgs; [
+    requests beautifulsoup4 pyyaml pypandoc
+  ];
+
+  # Ensure external CLI dependencies are always found at runtime
+  makeWrapperArgs = [ "--prefix PATH : ${pkgs.pandoc}/bin" ];
+
+  doCheck = false;
+  pythonImportsCheck = [ "my_cli" ];
+};
+```
+
+
+
+## NVIDIA CUDA & PyTorch on Non-NixOS Linux (Without Breaking glibc)
+
+### Why global `config.cudaSupport = true` often hurts
+
+Enabling `config.cudaSupport = true` globally in nixpkgs frequently triggers multi-hour local builds (e.g., `torch`, `ctranslate2`) that can fail on minor CUDA/compiler updates.
+
+### The Clean `.cuda-stubs/` Symlink Pattern (for PyPI CUDA wheels)
+
+If you install GPU wheels (`torch`, `openai-whisper`, `faster-whisper`) via `uv` into `.venv`, they need the host's NVIDIA driver libraries (`libcuda.so*`, `libnvidia*.so*`).
+
+**Never** add `/usr/lib/x86_64-linux-gnu` directly to `LD_LIBRARY_PATH` — doing so injects the host's older `libc.so.6` and immediately crashes Nix binaries!
+
+Instead, symlink **only** the NVIDIA driver libraries into a clean, gitignored directory:
+
+```bash
+CUDA_STUB_DIR="$PWD/.cuda-stubs"
+if [ ! -d "$CUDA_STUB_DIR" ]; then
+  mkdir -p "$CUDA_STUB_DIR"
+  for lib in /usr/lib/x86_64-linux-gnu/libcuda.so* \
+             /usr/lib/x86_64-linux-gnu/libnvidia*.so*; do
+    [ -e "$lib" ] && ln -sf "$lib" "$CUDA_STUB_DIR/"
+  done
+fi
+export LD_LIBRARY_PATH="$CUDA_STUB_DIR''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+> **Note:** `nvidia-smi` ships with the host NVIDIA kernel driver, not nixpkgs. Do not add it to `packages`; invoke it from the host path (e.g. `/usr/bin/nvidia-smi`).
+
+
+{{< pagebreak >}}
+
+# Quarto, Typst & LaTeX in Nix
+
+Publishing reproducible reports, books, and PDFs with Quarto in Nix works seamlessly once you handle four specific quirks: R/Python discovery, Quarto/Pandoc version mismatches, Typst font lookup, and slim TeX Live bundles.
+
+
+
+## Wiring `QUARTO_R` and `QUARTO_PYTHON`
+
+Nixpkgs' `quarto` wrapper hardcodes a fallback to a **bare R** (missing `tidyverse`, `gt`, `knitr`, etc.) and discovers whatever Python happens to be first on `PATH` — **unless** `QUARTO_R` and `QUARTO_PYTHON` are already set in the environment.
+
+Always export both in `shellHook`:
+
+```bash
+# Point Quarto at the flake's wrapped R (not nixpkgs' bare fallback)
+export QUARTO_R="${rWithPkgs}/bin/R"
+
+# Point Quarto at the flake's Python (or project .venv)
+export QUARTO_PYTHON="$(pwd)/.venv/bin/python"
+# Or for declarative pythonWithPkgs:
+# export QUARTO_PYTHON="${pythonWithPkgs}/bin/python3"
+```
+
+> **Required R packages for `.qmd` rendering:** Include `knitr` and `rmarkdown` in `rWrapper.override`. Without `knitr`, Quarto fails to execute R code chunks. If you invoke `quarto::quarto_render()` from R or `tarchetypes::tar_quarto()`, also include `pkgs.rPackages.quarto`.
+
+
+
+## Surgical Quarto Pinning (Handling Quarto/Pandoc Mismatches)
+
+Quarto tightly couples its Lua filters to the bundled Pandoc version. On `nixpkgs-unstable`, upstream bumps occasionally pair a newer Quarto with an incompatible Pandoc (for instance, Quarto emitting a `syntax-highlighting` option that its Pandoc rejects with `Aeson exception: Unknown option "syntax-highlighting"`).
+
+Pin Quarto cleanly to a known-good nixpkgs commit without holding back the rest of your flake:
+
+```nix
+inputs = {
+  nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  # Pin Quarto to a verified commit when unstable has a Quarto/Pandoc regression
+  nixpkgs-quarto.url = "github:NixOS/nixpkgs/b3da656039dc7a6240f27b2ef8cc6a3ef3bccae7";
+  flake-utils.url = "github:numtide/flake-utils";
+};
+
+outputs = { self, nixpkgs, nixpkgs-quarto, flake-utils }:
+  flake-utils.lib.eachDefaultSystem (system:
+    let
+      pkgs = import nixpkgs { inherit system; };
+      pkgsQuarto = import nixpkgs-quarto { inherit system; };
+    in {
+      devShells.default = pkgs.mkShell {
+        packages = [
+          pkgsQuarto.quarto
+          pkgs.pandoc
+          pkgs.typst
+        ];
+      };
+    });
+```
+
+### Critical Gotcha: Clearing `.quarto/` Cache After Switching Versions
+
+A broken or newer Quarto version can leave behind a `.quarto/` cache directory that an older working Quarto fails to deserialize (`RangeError: could not deserialize value`). Whenever you change Quarto versions:
+
+```bash
+rm -rf .quarto/
+quarto render
+```
+
+
+
+## Typst + Nix-Managed Fonts (`TYPST_FONT_PATHS`)
+
+Typst is fast, modern, and far lighter than TeX Live for PDF reports. By default, Typst scans system font directories rather than the Nix store, so fonts installed via Nix (like Linux Libertine, Inter, or Noto) won't be found unless you export `TYPST_FONT_PATHS`:
+
+```nix
+packages = [
+  pkgsQuarto.quarto
+  pkgs.typst
+  pkgs.libertine # or pkgs.noto-fonts, pkgs.inter, etc.
+];
+
+shellHook = ''
+  export TYPST_FONT_PATHS="${pkgs.libertine}/share/fonts/opentype/public"
+'';
+```
+
+Verify Typst sees your Nix fonts with:
+
+```bash
+typst fonts | grep -i libertine
+```
+
+
+
+## Minimal TeX Live with `texlive.combine`
+
+Avoid `pkgs.texlive.combined.scheme-full` (~4+ GB) unless you truly need every CTAN package. Instead, compose only the packages your templates use:
+
+```nix
+tex = pkgs.texlive.combine {
+  inherit (pkgs.texlive)
+    scheme-small
+    fancyhdr
+    geometry
+    fontspec
+    booktabs
+    multirow
+    xcolor
+    ;
+};
+```
+
+Add `tex` directly to `packages` alongside `pkgs.quarto`, `pkgs.pandoc`, and `pkgs.poppler-utils` (for `pdftotext` / `pdfinfo` / `pdftoppm`).
+
+
+{{< pagebreak >}}
+
+# Databases, Cloud CLIs & Enterprise TLS in Nix
+
+This guide covers SQL Server ODBC Driver 18, headless Azure Entra ID (MFA) authentication, local Spark/Databricks workflows, Kubernetes/OpenShift tooling, and trusting private/corporate TLS certificate authorities inside Nix shells.
+
+
+
+## Microsoft SQL Server ODBC Driver 18 (`msodbcsql18`)
+
+### Correct Nixpkgs Attribute Names
+
+In nixpkgs, the SQL Server ODBC stack is:
+
+- Driver manager: `pkgs.unixODBC` (alias: `pkgs.unixodbc`)
+- Microsoft driver (unfree): `pkgs.unixODBCDrivers.msodbcsql18` (alias: `pkgs.unixodbcDrivers.msodbcsql18`)
+
+Enable unfree packages (either `config.allowUnfree = true` or `allowUnfreePredicate` allowing `"msodbcsql18"`).
+
+### Option A: Project-Local `odbcinst.ini` (Works for both `pyodbc` and R `odbc`)
+
+Instead of editing `/etc/odbcinst.ini` (which requires root and drifts across machines), generate a project-local `.odbc/odbcinst.ini` inside `shellHook` and point `ODBCSYSINI` at it:
+
+```nix
+# In packages / buildInputs:
+pkgs.unixODBC
+pkgs.unixODBCDrivers.msodbcsql18
+pkgs.stdenv.cc.cc.lib
+pkgs.zlib
+```
+
+```bash
+# In shellHook:
+export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
+  pkgs.stdenv.cc.cc.lib
+  pkgs.unixODBC
+  pkgs.unixODBCDrivers.msodbcsql18
+  pkgs.zlib
+]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+mkdir -p .odbc
+DRIVER_PATH=$(ls ${pkgs.unixODBCDrivers.msodbcsql18}/lib/libmsodbcsql*.so* 2>/dev/null | head -1)
+if [ -n "$DRIVER_PATH" ]; then
+  cat > .odbc/odbcinst.ini <<EOF
+[ODBC Driver 18 for SQL Server]
+Description=Microsoft ODBC Driver 18 for SQL Server
+Driver=$DRIVER_PATH
+UsageCount=1
+EOF
+  export ODBCSYSINI="$(pwd)/.odbc"
+  export ODBCINI="$(pwd)/.odbc/odbc.ini"
+fi
+```
+
+Verify registration anytime with:
+
+```bash
+odbcinst -q -d
+```
+
+### Option B: Zero-File Direct Driver Path (No `.odbc/` Directory Written)
+
+If you prefer not to create a `.odbc/` directory in the working tree, export the resolved `.so` path and pass it directly as the driver string:
+
+```bash
+MSODBC_DRIVER=$(ls ${pkgs.unixODBCDrivers.msodbcsql18}/lib/libmsodbcsql*.so* 2>/dev/null | head -1)
+export MSODBC_DRIVER
+```
+
+In R: `DBI::dbConnect(odbc::odbc(), driver = Sys.getenv("MSODBC_DRIVER"), ...)`
+In Python: `pyodbc.connect(f"Driver={os.environ['MSODBC_DRIVER']};Server=...;...")`
+
+
+
+## Headless Azure CLI & Entra ID MFA
+
+### Pin `azure-cli` from a Stable Branch
+
+`azure-cli` has a huge Python dependency graph and frequently breaks on `nixos-unstable` (e.g., during Python minor-version transitions). Pull it from a stable nixpkgs input:
+
+```nix
+inputs = {
+  nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-24.11";
+};
+# ...
+pkgs-stable = import nixpkgs-stable { inherit system; config.allowUnfree = true; };
+# Include `pkgs-stable.azure-cli` in packages
+```
+
+> **Remember:** Always add `unset PYTHONPATH` in `shellHook` when `azure-cli` is in `packages`, so its bundled Python dependencies don't leak into your project's `.venv` or Jupyter kernels!
+
+### Headless Device-Code Login
+
+On headless Linux servers (over SSH), authenticate with:
+
+```bash
+az login --tenant <YOUR_TENANT_ID> --use-device-code --allow-no-subscriptions
+```
+
+- `--allow-no-subscriptions` is **required** for accounts that hold database/warehouse access without owning an Azure subscription (otherwise `az login` fails).
+- **MSAL cache corruption fix:** If `az` fails with a pickle/MSAL cache error after a CLI update, clear the cache and re-login:
+  ```bash
+  rm -f ~/.azure/msal_http_cache.bin
+  ```
+
+### Passing an Entra ID Token to `pyodbc`
+
+```python
+import os
+import struct
+import pyodbc
+from azure.identity import AzureCliCredential
+
+credential = AzureCliCredential()
+token = credential.get_token("https://database.windows.net/.default").token
+token_bytes = token.encode("UTF-16-LE")
+token_struct = struct.pack(f"<I{len(token_bytes)}s", len(token_bytes), token_bytes)
+
+SQL_COPT_SS_ACCESS_TOKEN = 1256
+conn = pyodbc.connect(
+    f"Driver={{ODBC Driver 18 for SQL Server}};"
+    f"Server={os.environ['DB_SERVER']};"
+    f"Database={os.environ['DB_DATABASE']};"
+    f"Encrypt=yes;TrustServerCertificate=no;",
+    attrs_before={SQL_COPT_SS_ACCESS_TOKEN: token_struct},
+)
+```
+
+
+
+## Spark, Databricks, DuckDB & Local Replicas
+
+### Local PySpark & Databricks Connect
+
+- **Java runtime:** Add `pkgs.openjdk17` (or `pkgs.jdk17_headless`) to `packages` and export `export JAVA_HOME="${pkgs.openjdk17}"` in `shellHook` so local `pyspark` unit tests work offline.
+- **Databricks CLI:** `pkgs.databricks-cli` (unfree — allow via `allowUnfreePredicate`).
+- **Python client packages:** In a `uv` `.venv`, pin `databricks-connect` to match your remote runtime (e.g. `'databricks-connect~=16.4'`), alongside `databricks-sdk`, `'databricks-sql-connector[pyarrow]'`, `deltalake`, `polars`, and `duckdb`.
+- **R + Databricks Connect:** Combine `sparklyr` + `pysparklyr` + `reticulate` in `rWrapper.override`.
+- **Docker-backed local database/Spark replicas:** Pair Nix's client tools (`pkgs.docker`, `pkgs.docker-compose`, `pkgs.sqlcmd`, `pkgs.duckdb`, `pkgs.sqlite`) with a `docker-compose.yml` running a local SQL Server or Spark+Delta container. Nix provides the CLI; the host OS runs the Docker daemon.
+
+
+
+## Kubernetes & OpenShift Tooling
+
+```nix
+packages = [
+  pkgs.openshift       # `oc` CLI
+  pkgs.kubectl
+  pkgs.kubernetes-helm # `helm`
+  pkgs.jq
+  pkgs.yq-go           # YAML editing for pod/deployment specs
+  pkgs.curl
+  pkgs.openssl
+];
+```
+
+
+
+## Trusting Corporate / Private TLS CAs in Nix Shells
+
+**The Problem:** Nix-built `curl`, Python `requests`/`httpx`, and R `httr2` trust `NIX_SSL_CERT_FILE`, which points to nixpkgs' `cacert` bundle. That bundle contains public CAs only — it does **not** include your organization's internal root CA or TLS-inspecting proxy certificate.
+
+**Never** work around this by disabling TLS verification (`-k`, `verify=False`). Instead, point TLS consumers at the host CA bundle — and optionally merge a custom internal root PEM into an atomic bundle under `~/.cache/`:
+
+```bash
+# Preserve any CURL_CA_BUNDLE explicitly passed by the caller
+_caller_ca="''${CURL_CA_BUNDLE:-}"
+
+# Detect the host OS CA bundle (RHEL/Fedora vs Debian/Ubuntu)
+_ca=""
+for _ca_candidate in /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt; do
+  if [ -f "$_ca_candidate" ]; then
+    _ca="$_ca_candidate"
+    break
+  fi
+done
+
+if [ -n "$_ca" ]; then
+  export SSL_CERT_FILE="$_ca"
+  export CURL_CA_BUNDLE="$_ca"
+  export NIX_SSL_CERT_FILE="$_ca"
+  export REQUESTS_CA_BUNDLE="$_ca"
+fi
+
+if [ -n "$_caller_ca" ]; then
+  export CURL_CA_BUNDLE="$_caller_ca"
+else
+  # Optional: merge a custom internal root CA PEM with the host bundle
+  _custom_ca="''${CUSTOM_CA_FILE:-$HOME/certs/internal-root-ca.pem}"
+  if [ -f "$_custom_ca" ]; then
+    _cdir="''${XDG_CACHE_HOME:-$HOME/.cache}/nix-tls"
+    if mkdir -p "$_cdir" 2>/dev/null; then
+      _combined="$_cdir/ca-bundle-combined.pem"
+      _tmp=$(mktemp "$_cdir/ca-bundle.XXXXXX")
+      { [ -n "$_ca" ] && cat "$_ca"; printf '\n'; cat "$_custom_ca"; } > "$_tmp" \
+        && mv "$_tmp" "$_combined" \
+        && export SSL_CERT_FILE="$_combined" \
+        && export CURL_CA_BUNDLE="$_combined" \
+        && export NIX_SSL_CERT_FILE="$_combined" \
+        && export REQUESTS_CA_BUNDLE="$_combined"
+      rm -f "$_tmp" 2>/dev/null || true
+      unset _tmp
+    fi
+    unset _cdir _combined
+  fi
+  unset _custom_ca
+fi
+unset _ca _ca_candidate _caller_ca
+```
+
+> **Note for R (`httr2` / `libcurl`):** Some `libcurl` builds do not read `CURL_CA_BUNDLE` automatically — pass `cainfo = Sys.getenv("CURL_CA_BUNDLE")` explicitly in `httr2::req_options()` if needed.
+
+
+{{< pagebreak >}}
+
+# Tooling, Browser Automation, `tmux` & Editors in Nix
+
+Beyond R and Python, Nix flakes excel at pinning fast-moving CLI tools, headless browsers, terminal multiplexers, and isolated editor setups.
+
+
+
+## Fast-Moving CLIs (Node/npm & Rolling Nix Inputs)
+
+### Note on `npm` in Modern `nixpkgs`
+
+`pkgs.nodePackages.npm` was removed from `nixpkgs`. `npm` ships bundled directly with `pkgs.nodejs_22` (or `pkgs.nodejs_20` / `pkgs.nodejs`).
+
+### Pattern A: Project-Local npm Prefix (No Global Writes)
+
+For rapidly updating Node CLIs (linters, coding agents, formatters) where you don't want to wait for nixpkgs bumps or pollute `~/.npm-global`:
+
+```bash
+export NPM_PREFIX="$PWD/.npm-packages"
+export PATH="$NPM_PREFIX/bin:$NPM_PREFIX/node_modules/.bin:$PATH"
+
+if [ ! -x "$NPM_PREFIX/bin/my-cli" ]; then
+  mkdir -p "$NPM_PREFIX"
+  npm install --prefix "$NPM_PREFIX" @scope/my-cli >/dev/null 2>&1
+fi
+```
+
+Add `.npm-packages/` to `.gitignore`.
+
+### Pattern B: Dedicated Rolling `nixpkgs` Input
+
+When a fast-moving CLI *is* packaged in nixpkgs (for instance `claude-code` or `litellm`), give it its own flake input so you can update it independently without touching your Python/R/Quarto pins:
+
+```nix
+inputs = {
+  nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  nixpkgs-cli.url = "github:NixOS/nixpkgs/nixos-unstable";
+};
+```
+
+Update only that tool anytime with:
+
+```bash
+nix flake lock --update-input nixpkgs-cli
+```
+
+### Preserving User-Installed Native CLIs Without Shadowing Flake Tools
+
+If you also keep native binaries in `~/.local/bin`, **append** (don't prepend) it to `PATH` so flake-managed tools like `gh`, `jq`, or `python` still win:
+
+```bash
+export PATH="$PATH:$HOME/.local/bin"
+```
+
+
+
+## Reproducible Playwright + Chromium Automation
+
+Playwright breaks notoriously when `playwright-core` (in an `npx` cache or `node_modules`) drifts out of sync with the installed Chromium revision — failing obscurely at browser launch rather than install time.
+
+Nixpkgs ships both halves pinned together: `pkgs.playwright-driver` and `pkgs.playwright-driver.browsers`. Wire them up with `pkgs.linkFarm` so `require('playwright-core')` works cleanly via `NODE_PATH`:
+
+```nix
+let
+  playwrightCore = pkgs.playwright-driver;
+  playwrightBrowsers = pkgs.playwright-driver.browsers;
+
+  # NODE_PATH expects a parent directory whose children are module names
+  nodeModules = pkgs.linkFarm "playwright-node-modules" [
+    { name = "playwright-core"; path = playwrightCore; }
+  ];
+
+  playwrightEnv = ''
+    export NODE_PATH="${nodeModules}''${NODE_PATH:+:$NODE_PATH}"
+    export PLAYWRIGHT_BROWSERS_PATH="${playwrightBrowsers}"
+    export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+    export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1
+  '';
+in {
+  # Reuse `playwrightEnv` in both `devShells.default` and `apps.*`!
+}
+```
+
+See the complete working template in `templates/playwright-automation-apps/flake.nix`.
+
+
+
+## Preconfigured `tmux` Launchers & Protocol Alignment
+
+### Packaging a Multi-Window `tmux` Launcher as a Flake Command
+
+Use `pkgs.writeShellApplication` to turn a project's multi-pane `tmux` layout into a reproducible command available inside `nix develop` and via `nix run .#tmux`:
+
+```nix
+projectTmux = pkgs.writeShellApplication {
+  name = "project-tmux";
+  runtimeInputs = [ pkgs.tmux pkgs.git ];
+  text = ''
+    session="''${PROJECT_TMUX_SESSION:-workspace}"
+    root="''${PROJECT_ROOT:-$PWD}"
+
+    if tmux has-session -t "$session" 2>/dev/null; then
+      exec tmux attach -t "$session"
+    fi
+
+    tmux new-session -d -s "$session" -c "$root" -n edit
+    tmux new-window  -t "$session" -c "$root" -n logs
+    tmux new-window  -t "$session" -c "$root" -n git
+    tmux send-keys   -t "$session:git" 'git status -sb' C-m
+    tmux select-window -t "$session:edit"
+    exec tmux attach -t "$session"
+  '';
+};
+```
+
+### Gotcha: `tmux` Client/Server Protocol Mismatch Across Flakes
+
+If you run a persistent `tmux` server started from `nixos-unstable` (e.g. `tmux 3.6a`) and enter another project pinned to an older release branch (e.g. `nixos-25.05` with `tmux 3.5a`), invoking `tmux` inside that shell fails with:
+
+```text
+server exited unexpectedly
+```
+
+**Fix:** Either omit `pkgs.tmux` from the older flake (letting it use the host/user `tmux`) or pin a small `nixpkgs-tmux` input whose `tmux` version matches your server.
+
+
+
+## Isolated Project Emacs Configuration
+
+Avoid mutating `~/.emacs.d` when testing a project-specific Emacs setup (Emacs 29+):
+
+```nix
+packages = [ pkgs.emacs ];
+shellHook = ''
+  alias pe='emacs --init-directory="'"$PWD"'/.emacs.d"'
+  alias pet='emacs -nw --init-directory="'"$PWD"'/.emacs.d"'
+'';
+```
+
+
+
+## Shell Script Quality & Docker CLI Workflows
+
+For repos heavy on Bash automation or container testing:
+
+```nix
+packages = [
+  pkgs.shellcheck
+  pkgs.shfmt
+  pkgs.docker         # CLI only; talks to the host Docker daemon
+  pkgs.docker-compose
+  pkgs.util-linux     # `flock` for preventing overlapping cron runs
+];
+```
+
+Check scripts in CI or `nix flake check` with:
+
+```bash
+shellcheck *.sh scripts/*.sh
+shfmt -d *.sh scripts/*.sh
+```
+
+
+{{< pagebreak >}}
+
+# Linux Server Operations & Troubleshooting Guide
+
+Hard-won fixes for running Nix on multi-user, enterprise, and headless Linux servers.
+
+
+
+## Fixing `"I have no name!"` on AD / LDAP / SSSD Linux Servers
+
+### Why It Happens
+
+On enterprise Linux servers where user accounts live in Active Directory, LDAP, or SSSD (rather than `/etc/passwd`), Nix's own `glibc` cannot load the host's NSS plugins (`libnss_sss.so`, `libnss_winbind.so`). Inside a Nix shell, `getpwuid()` returns nothing, causing Bash to show `I have no name!@host$` and breaking tools that call `whoami` or inspect `$USER`.
+
+### Why `LD_PRELOAD` + `nss_wrapper` (and `pkgs.shadow`) Fail
+
+- Adding `pkgs.shadow` does **not** give Nix's glibc access to the host's SSSD/AD NSS modules.
+- Setting `LD_PRELOAD` with nixpkgs' `nss_wrapper` is **dangerous on non-NixOS Linux**: nixpkgs' `nss_wrapper` is linked against a newer glibc than the host OS, so preloading it crashes host binaries launched from inside the Nix shell!
+
+### The Clean, Safe Fix (Zero `LD_PRELOAD`)
+
+Detect missing UID resolution in `shellHook`, create a private `0700` per-shell shim directory containing a tiny `whoami` script, and set `USER`, `LOGNAME`, and `PS1`:
+
+```bash
+# Give this shell a clean identity when getpwuid has no entry for the UID.
+# Avoids LD_PRELOAD/nss_wrapper, which breaks host binaries via glibc mismatch.
+if ! id -un >/dev/null 2>&1; then
+  _nn_dir=$(mktemp -d "''${TMPDIR:-/tmp}/nix-name-XXXXXX")
+  _nn_name=$(logname 2>/dev/null || printf '%s' "''${USER:-nixuser}")
+  _nn_name=$(printf '%s' "$_nn_name" | tr -cd 'A-Za-z0-9._-')
+  [ -n "$_nn_name" ] || _nn_name="nixuser"
+  printf '#!/bin/sh\nprintf "%%s\\n" "%s"\n' "$_nn_name" > "$_nn_dir/whoami"
+  chmod 0700 "$_nn_dir"
+  chmod +x "$_nn_dir/whoami"
+  export PATH="$_nn_dir:''${PATH}"
+  export USER="$_nn_name"
+  export LOGNAME="$_nn_name"
+  export PS1="$_nn_name@\h:\w\\$ "
+  unset _nn_dir _nn_name
+fi
+export USER="''${USER:-$(whoami 2>/dev/null || echo nixuser)}"
+```
+
+
+
+## Fixing Dead VS Code / Positron Remote Git Askpass Sockets
+
+When running `git push` or `git pull` inside a Nix shell spawned from a VS Code or Positron Remote-SSH terminal (especially inside a persisted `tmux` session after reconnecting), Git fails trying to connect to a stale IPC socket.
+
+Unset those editor variables in `shellHook` so Git cleanly falls back to your SSH key or configured credential helper:
+
+```bash
+unset GIT_ASKPASS VSCODE_GIT_IPC_HANDLE VSCODE_GIT_ASKPASS_NODE \
+      VSCODE_GIT_ASKPASS_MAIN VSCODE_GIT_ASKPASS_EXTRA_ARGS
+```
+
+
+
+## Host PAM `/etc/environment` & `LD_PRELOAD` Interference
+
+Shared servers often inject global variables in `/etc/environment` or `/etc/profile.d/`:
+
+- `R_HOME=/usr/local/lib/R` — hijacks Nix's R wrapper and causes package load failures.
+- `LD_PRELOAD=/usr/lib/.../libjemalloc.so` — can trigger `SIGABRT` in R / Positron sessions.
+
+Always clear them in `shellHook` (and in `.Renviron` / Jupyter `kernel.json` `env` blocks):
+
+```bash
+unset R_HOME
+unset LD_PRELOAD
+```
+
+
+
+## Locales (`C.UTF-8` vs `glibcLocales`)
+
+For maximum portability across Linux distros without needing `LOCALE_ARCHIVE` setup, use `C.UTF-8`:
+
+```bash
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+```
+
+Only add `pkgs.glibcLocales` + `export LOCALE_ARCHIVE="${pkgs.glibcLocales}/lib/locale/locale-archive"` if a specific tool requires a regional locale such as `en_US.UTF-8`.
+
+
+
+## Recovering a Bind-Mounted `/nix` Store After an OS Root-FS Rebuild
+
+On managed servers where IT periodically rebuilds or re-images the root filesystem (`/`) while preserving a separate persistent data volume (e.g., `/data/nix`, `/opt/nix`, or `/app/nix`):
+
+### Why a Symlink Does NOT Work
+
+If you try `ln -s /data/nix /nix`, `nix-daemon` immediately refuses with:
+
+```text
+error: the path '"/nix"' is a symlink; this is not allowed for the Nix store and its parent directories
+```
+
+`/nix` **must** be exposed via a **bind mount** (`mount --bind /data/nix /nix` + `/etc/fstab` entry).
+
+### What an OS Rebuild Wipes vs Preserves
+
+| Preserved (on data volume) | Wiped (on root FS) — Must Restore |
+|---|---|
+| `<STORE_ROOT>/store` | `/nix` bind mount + `/etc/fstab` line |
+| `<STORE_ROOT>/var/nix/...` (DB, profiles, daemon units) | `/etc/systemd/system/nix-daemon.{service,socket}` |
+| User home directories (`/home`) | `/etc/nix/nix.conf` (`experimental-features`, `build-users-group`) |
+| | `/etc/profile.d/nix.sh` (`PATH` hook) |
+| | `nixbld` group & build users (if `/etc/passwd` was reset) |
+
+### Key Operational Details
+
+1. **Copy, never symlink** the systemd units from `/nix/var/nix/profiles/default/lib/systemd/system/` into `/etc/systemd/system/` (`cp -L`), so `systemd` can read them at boot before the bind mount comes up.
+2. **Restart `nix-daemon.service` only** — restarting `nix-daemon.socket` while the service is active fails with `"Socket service already active, refusing"`.
+3. Use `scripts/restore-nix-bind-mount.sh` to automate the entire recovery idempotently:
+   ```bash
+   sudo STORE_ROOT=/data/nix bash scripts/restore-nix-bind-mount.sh
+   ```
+
+
+
+## Quick-Reference Troubleshooting Table
+
+| Symptom | Root Cause | Fix |
+|---|---|---|
+| `I have no name!@host$` | Nix glibc lacks host AD/SSSD NSS plugins | Add the `whoami` shim + `USER`/`LOGNAME`/`PS1` block (never `LD_PRELOAD` `nss_wrapper`) |
+| `libstdc++.so.6` / `libz.so.1: cannot open shared object file` | PyPI native wheel cannot find Nix shared libs | Add `stdenv.cc.cc.lib` and `zlib` to `LD_LIBRARY_PATH` via `pkgs.lib.makeLibraryPath` |
+| Jupyter kernel crashes on import (`typing_extensions` / wrong Python minor version) | `azure-cli` or another Nix Python app leaked `PYTHONPATH` | Add `unset PYTHONPATH` in `shellHook` and `"PYTHONPATH": ""` in `kernel.json` |
+| `libm.so.6: version GLIBC_X.YY not found` when running R | Mixing pinned R with newer-glibc libs in `LD_LIBRARY_PATH` | Wrap `R`/`Rscript` to stash and `unset LD_LIBRARY_PATH` before `exec` |
+| `quarto render` ignores Nix R packages | Quarto's Nix wrapper defaults `QUARTO_R` to bare R | `export QUARTO_R="${rWithPkgs}/bin/R"` and `export QUARTO_PYTHON=...` |
+| `Unknown option "syntax-highlighting"` in Quarto | Upstream Quarto/Pandoc mismatch on `nixpkgs-unstable` | Pin `nixpkgs-quarto` to a known-good commit and `rm -rf .quarto/` |
+| `RangeError: could not deserialize value` in Quarto | Stale `.quarto/` cache written by a different Quarto version | `rm -rf .quarto/` |
+| Positron ignores Nix R or falls back to `/usr/local/bin/R` | Positron rejects symlinks, ignores `shellHook`, or workspace opened on parent dir | Generate `.nix-bin/R` (with `R_HOME_DIR=` marker) + `.Renviron` + `.vscode/settings.json`; open project folder directly |
+| `Unable to locate the unixODBC driver manager` / driver not found | Missing `ODBCSYSINI` or `LD_LIBRARY_PATH` | Generate `.odbc/odbcinst.ini` pointing to `unixODBCDrivers.msodbcsql18` and export `ODBCSYSINI` + `LD_LIBRARY_PATH` |
+| `SSL certificate problem: unable to get local issuer certificate` | Nix `curl` trusts only nixpkgs `cacert`, missing private/org root CA | Point `SSL_CERT_FILE`/`CURL_CA_BUNDLE`/`NIX_SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE` at host CA bundle (or merged bundle in `~/.cache/`) |
+| `tmux: server exited unexpectedly` | Flake's `tmux` version mismatches running `tmux` server | Pin `nixpkgs-tmux` to match server version, or use host `tmux` |
+| `git push` hangs or fails with askpass socket error | Stale VS Code / Positron `VSCODE_GIT_IPC_HANDLE` | `unset GIT_ASKPASS VSCODE_GIT_IPC_HANDLE VSCODE_GIT_ASKPASS_*` |
+| `az login` fails with "No subscriptions found" | Account has DB/workspace roles without an Azure subscription | Pass `--allow-no-subscriptions` (and `--use-device-code` on headless hosts) |
+| `az` fails with pickle/MSAL cache error | Corrupt MSAL HTTP cache | `rm -f ~/.azure/msal_http_cache.bin` and re-login |
+| `the path '"/nix"' is a symlink; this is not allowed` | `/nix` was symlinked after OS rebuild | Replace symlink with `mount --bind <STORE_ROOT> /nix` + `/etc/fstab` entry |
+| R package install succeeds (exit 0) but loads old transitive version | `overrideAttrs` used instead of `rPackages.override` fixpoint | Use `pkgs.rPackages.override { overrides = { ... }; }` and assert `packageVersion(...)` |
+| `python3.withPackages` collision on `__pycache__/__init__*.pyc` | Namespace packages (e.g. `databricks-sdk` + `databricks-sql-connector`) | Use `pkgs.python3.buildEnv.override { ignoreCollisions = true; extraLibs = ...; }` |
+| `cudaSupport = true` triggers broken multi-hour build | Global CUDA rebuild in nixpkgs | Keep CPU nixpkgs, use PyPI CUDA wheels + `.cuda-stubs/` symlinks to host `libcuda.so*`/`libnvidia*.so*` |
+
+
+{{< pagebreak >}}
+
+# Appendix: Templates & Operational Scripts
+
+## Ready-to-Use Flake Templates (`templates/`)
+
+| Template File | Primary Use Case |
+|---|---|
+| `templates/polyglot-r-python-positron/flake.nix` | Full R (`rWrapper`) + Python (`uv` `.venv`) + Positron (inline `.qmd` output) / VS Code Remote-SSH + Jupyter + Quarto/Typst + ODBC Driver 18 + Azure CLI |
+| `templates/python-uv-data/flake.nix` | Lean Python + `uv` with version-drift self-healing, native wheel `LD_LIBRARY_PATH`, `.env` loader, and optional `.cuda-stubs/` GPU hook |
+| `templates/r-package-dev/flake.nix` | R package development with `buildRPackage`, `rPackages.override` fixpoint example, `devtools`/`roxygen2`/`testthat`, and `packages.default` |
+| `templates/quarto-typst-docs/flake.nix` | Document authoring with pinned Quarto, Typst + Nix fonts, minimal `texlive.combine`, Pandoc, and CLI utilities |
+| `templates/playwright-automation-apps/flake.nix` | Pinned Playwright + Chromium via `linkFarm`, shared env across `devShells` and `writeShellApplication` `apps.*`, `checks.*`, and `formatter` |
+| `templates/python-cli-packaging/flake.nix` | Packaging a `pyproject.toml` CLI with `buildPythonApplication` + `makeWrapperArgs` for external binaries + `uv` editable `devShell` |
+| `templates/general-dev-shell/flake.nix` | General workspace shell (`ripgrep`, `fd`, `fzf`, `jq`, `yq-go`, `gh`, `tmux` helper, `direnv`, project-local npm prefix) |
+
+## Operational Scripts (`scripts/`)
+
+| Script | Purpose |
+|---|---|
+| `scripts/nix-health-check.sh` | Checks Nix daemon, identity/locale, `PYTHONPATH`/`LD_PRELOAD`/`R_HOME` hazards, Python/R/Positron wiring, `QUARTO_R`/`QUARTO_PYTHON`, ODBC Driver 18, TLS CA bundle, and keyring |
+| `scripts/restore-nix-bind-mount.sh` | Idempotently restores a persistent `/nix` bind mount, `/etc/fstab`, copied systemd units, `nixbld` users, `nix.conf`, and `PATH` after an OS root-FS rebuild |
+| `scripts/scan-secrets.sh` | Git-aware scanner for leaked hostnames, tokens, private IPs, GUIDs, and custom `.secrets_patterns.txt` entries before pushing to a public repo |

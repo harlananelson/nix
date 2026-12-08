@@ -237,9 +237,15 @@ EOF
               mkdir -p .vscode
               cat > .vscode/settings.json <<EOF
 {
+  "positron.quarto.inlineOutput.enabled": true,
   "positron.r.interpreters.default": "$(pwd)/.nix-bin/R",
+  "positron.r.interpreters.override": ["$(pwd)/.nix-bin/R"],
   "positron.r.interpreters.automaticDetection": false,
   "positron.r.interpreters.startupBehavior": "manual",
+  "positron.r.kernel.env": {
+    "LD_PRELOAD": "",
+    "LANG": "C.UTF-8"
+  },
   "r.rterm.linux": "$(pwd)/.nix-bin/R",
   "r.rpath.linux": "$(pwd)/.nix-bin/R",
   "r.alwaysUseActiveTerminal": false,

@@ -8,6 +8,10 @@ Everything in this repository is distilled from real-world, production-tested fl
 
 ## Repository Map
 
+### Printable PDF Reference (`reference/`)
+
+- [**Nix Flakes Field Guide (PDF)**](reference/nix-flakes-field-guide.pdf) — Complete standalone printable handbook compiled from all topic guides and templates ([Quarto Typst source](reference/nix-flakes-field-guide.qmd)).
+
 ### Topic Guides (`docs/`)
 
 | Guide | What It Covers |

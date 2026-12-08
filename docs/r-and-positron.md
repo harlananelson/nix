@@ -202,16 +202,22 @@ EOF
 
 ### Step 3: Write `.vscode/settings.json` for BOTH Positron and VS Code
 
-Positron reads `positron.r.*`; VS Code's R extension reads `r.rterm.linux` and `r.rpath.linux`. Use **absolute paths** (`${workspaceFolder}` does not expand reliably in all remote hosts):
+Positron reads `positron.r.*` and `positron.quarto.*`; VS Code's R extension reads `r.rterm.linux` and `r.rpath.linux`. Use **absolute paths** (`${workspaceFolder}` does not expand reliably in all remote hosts):
 
 ```bash
 if [ ! -f .vscode/settings.json ]; then
   mkdir -p .vscode
   cat > .vscode/settings.json <<EOF
 {
+  "positron.quarto.inlineOutput.enabled": true,
   "positron.r.interpreters.default": "$(pwd)/.nix-bin/R",
+  "positron.r.interpreters.override": ["$(pwd)/.nix-bin/R"],
   "positron.r.interpreters.automaticDetection": false,
   "positron.r.interpreters.startupBehavior": "manual",
+  "positron.r.kernel.env": {
+    "LD_PRELOAD": "",
+    "LANG": "C.UTF-8"
+  },
   "r.rterm.linux": "$(pwd)/.nix-bin/R",
   "r.rpath.linux": "$(pwd)/.nix-bin/R",
   "r.alwaysUseActiveTerminal": false,
@@ -221,6 +227,11 @@ if [ ! -f .vscode/settings.json ]; then
 EOF
 fi
 ```
+
+**Why these Positron settings matter:**
+- `positron.r.interpreters.override`: locks Positron's interpreter picker exclusively to your flake's `.nix-bin/R` so neither the Console nor per-document `.qmd` sessions can accidentally fall back to `/usr/bin/R` or `/usr/local/bin/R`.
+- `positron.r.kernel.env`: passes clean environment overrides directly to the Ark R kernel process at launch.
+- `positron.quarto.inlineOutput.enabled`: enables notebook-style inline output directly beneath `{r}` and `{python}` chunks inside `.qmd` files (see Section 4.1 below).
 
 > **Important:** Open **this project directory itself** as the workspace root (`File > Open Folder`). Opening a parent directory causes the editor to ignore `.vscode/settings.json` and `.Renviron` and fall back to system R.
 >
@@ -232,6 +243,27 @@ fi
 unset LD_PRELOAD
 unset R_HOME
 ```
+
+### 4.1 Inline `.qmd` Chunk Output & Visual Mode vs. Source Mode in Positron
+
+Recent Positron releases (e.g., `2026.11+`; older builds like `2026.03` do not include this setting) support rendering `.qmd` code-chunk outputs (text, tables, plots) **directly beneath each chunk** when executing blocks one at a time via:
+
+```json
+"positron.quarto.inlineOutput.enabled": true
+```
+
+**How it interacts with Nix R and Editor Modes:**
+
+| Capability | RStudio | Positron (modern builds) |
+|---|---|---|
+| Nix-managed R runtime | Yes (`rstudioWrapper` or `RSTUDIO_WHICH_R` + `.Renviron`) | Yes — Ark R via `.nix-bin/R` + `.Renviron` + `positron.r.interpreters.*` |
+| Run `.qmd` chunks one-by-one with **inline output in Source Mode** | Yes | **Yes** (`positron.quarto.inlineOutput.enabled: true` spins up an isolated per-document Ark session bound to the `.qmd` file) |
+| **Visual Mode** for prose, tables, citations | Yes | Yes (via the Quarto extension) |
+| **Run chunks with inline output *inside* Visual Mode** | **Yes** | **Limited** — inline output targets **Source Mode**; Posit recommends Source Mode for interactive chunk execution and Visual Mode for prose/formatting |
+
+**Ark R vs. Jupyter `IRkernel`:**
+- `.qmd` inline output and the Positron Console use **Positron's Ark R** runtime (configured via `.nix-bin/R` + `.Renviron` + `positron.r.*`), **not** Jupyter's `IRkernel`.
+- `.ipynb` notebooks (or `quarto convert file.qmd` workflows) use your flake's registered **Jupyter `IRkernel`** (`kernel.json`, Section 5 below). Both coexist cleanly in one `flake.nix`.
 
 ---
 
