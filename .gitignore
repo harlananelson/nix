@@ -1,0 +1,21 @@
+# Local secret-scanning patterns (never commit)
+.secrets_patterns.txt
+
+# Environment files & secrets
+.env
+.env.local
+
+# Project-local Nix shell artifacts
+.venv/
+.venv-*/
+.odbc/
+.nix-bin/
+.Renviron
+.ipython-clean/
+.npm-packages/
+.uv-tools/
+.cuda-stubs/
+.R/
+result
+result-*
+*.log
