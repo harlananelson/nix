@@ -1545,7 +1545,7 @@ shfmt -d *.sh scripts/*.sh
 
 `copilot-pack` turns a project's committed documents (and optional EDW SQL) into split `.txt` knowledge files for a Microsoft 365 Copilot agent. The control file is `copilot/pack.yaml`. The CLI is a Python package with a git dependency, so install it in an isolated `uv` tool venv.
 
-Copy `templates/copilot-pack/` into a project, or paste the install snippet from the isolated secondary tool venv section into an existing flake. Keep the installer in a `let`-binding reused by `devShells.default` and `apps.*` so `nix develop` and `nix run .#pack` behave the same.
+Copy `templates/copilot-pack/` into a project (`nix flake init -t github:harlananelson/nix#copilot-pack`), or paste the install snippet from the isolated secondary tool venv section into an existing flake. Keep the installer in a `let`-binding reused by `devShells.default` and `apps.*` so `nix develop` and `nix run .#pack` behave the same. The field-guide repository itself has a root `flake.nix` with that same installer; it does not ship a dummy `copilot/pack.yaml`.
 
 ### Portable install (local clone wins)
 

@@ -5,6 +5,7 @@
 # Project-local Nix shell artifacts
 .venv/
 .venv-*/
+.venv-copilot-pack/
 .uv-tools/
 .local-tools/
 result

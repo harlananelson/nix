@@ -165,7 +165,9 @@ shfmt -d *.sh scripts/*.sh
 
 `copilot-pack` turns a project's committed documents (and optional EDW SQL) into split `.txt` knowledge files for a Microsoft 365 Copilot agent. The control file is `copilot/pack.yaml`. The CLI is a Python package with a git dependency, so install it in an isolated `uv` tool venv.
 
-Copy [`templates/copilot-pack/`](../templates/copilot-pack/flake.nix) into a project, or paste the install snippet from [Python, `uv`, Packaging & CUDA](python-and-uv.md#isolated-secondary-tool-venvs) into an existing flake. Keep the installer in a `let`-binding reused by `devShells.default` and `apps.*` so `nix develop` and `nix run .#pack` behave the same.
+Copy [`templates/copilot-pack/`](../templates/copilot-pack/flake.nix) into a project (`nix flake init -t github:harlananelson/nix#copilot-pack`), or paste the install snippet from [Python, `uv`, Packaging & CUDA](python-and-uv.md#isolated-secondary-tool-venvs) into an existing flake. Keep the installer in a `let`-binding reused by `devShells.default` and `apps.*` so `nix develop` and `nix run .#pack` behave the same.
+
+The field-guide repository itself has a root [`flake.nix`](../flake.nix) with that same installer. `nix develop` at the repo root puts `copilot-pack` on `PATH`. This repo does not ship a dummy `copilot/pack.yaml`; from the root, use `copilot-pack audit`, `copilot-pack --project ~/projects/<proj>`, or `nix run .#init` if you want to scaffold a pack here.
 
 ### Portable install (local clone wins)
 
