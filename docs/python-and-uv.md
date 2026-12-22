@@ -127,6 +127,28 @@ UV_TOOL_DIR="$PWD/.uv-tools" UV_TOOL_BIN_DIR="$PWD/.local-tools/bin" \
   uv tool install --python ${python}/bin/python some-python-cli
 ```
 
+A concrete case is `copilot-pack`: install it into `.venv-copilot-pack` so it never shares the project's main `.venv`. Prefer a local clone, then fall back to a non-interactive git install:
+
+```bash
+_cp_venv="$PWD/.venv-copilot-pack"
+_cp_clone="${COPILOT_PACK_CLONE:-$HOME/projects/copilot-pack}"
+if [ ! -x "$_cp_venv/bin/python" ]; then
+  uv venv --quiet "$_cp_venv" --python ${python}/bin/python
+fi
+if [ -f "$_cp_clone/pyproject.toml" ]; then
+  VIRTUAL_ENV="$_cp_venv" uv pip install --quiet -e "$_cp_clone" \
+    || echo "WARNING: local copilot-pack install failed."
+elif [ ! -x "$_cp_venv/bin/copilot-pack" ]; then
+  GIT_TERMINAL_PROMPT=0 VIRTUAL_ENV="$_cp_venv" uv pip install --quiet \
+    "copilot-pack @ ${COPILOT_PACK_GIT:-git+https://github.com/harlananelson/copilot-pack.git}" \
+    || echo "NOTE: copilot-pack not installed (no local clone and no remote access)."
+fi
+[ -x "$_cp_venv/bin/copilot-pack" ] && export PATH="$PATH:$_cp_venv/bin"
+unset _cp_venv _cp_clone
+```
+
+See [`templates/copilot-pack/flake.nix`](../templates/copilot-pack/flake.nix) and [Tooling, Automation & Editors](tooling-and-automation.md#6-microsoft-365-copilot-knowledge-packs-copilot-pack).
+
 ---
 
 ## 4. Critical Python-on-Nix Gotchas

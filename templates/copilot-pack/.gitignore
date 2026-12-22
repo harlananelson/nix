@@ -1,0 +1,19 @@
+# Environment files & secrets
+.env
+.env.local
+
+# Project-local Nix shell artifacts
+.venv/
+.venv-*/
+.uv-tools/
+.local-tools/
+result
+result-*
+*.log
+
+# copilot-pack: local override (may add PHI) and build output; built where used, never committed
+copilot/pack.local.yaml
+copilot/knowledge/
+copilot/_stage/
+copilot/pack-report.txt
+copilot/example-copilot-archive.txt
