@@ -158,3 +158,72 @@ Check scripts in CI or `nix flake check` with:
 shellcheck *.sh scripts/*.sh
 shfmt -d *.sh scripts/*.sh
 ```
+
+---
+
+## 6. Microsoft 365 Copilot Knowledge Packs (`copilot-pack`)
+
+`copilot-pack` turns a project's committed documents (and optional EDW SQL) into split `.txt` knowledge files for a Microsoft 365 Copilot agent. The control file is `copilot/pack.yaml`. The CLI is a Python package with a git dependency, so install it in an isolated `uv` tool venv.
+
+Copy [`templates/copilot-pack/`](../templates/copilot-pack/flake.nix) into a project, or paste the install snippet from [Python, `uv`, Packaging & CUDA](python-and-uv.md#isolated-secondary-tool-venvs) into an existing flake. Keep the installer in a `let`-binding reused by `devShells.default` and `apps.*` so `nix develop` and `nix run .#pack` behave the same.
+
+### Portable install (local clone wins)
+
+```bash
+export COPILOT_PACK_CLONE="${COPILOT_PACK_CLONE:-$HOME/projects/copilot-pack}"
+export COPILOT_PACK_GIT="${COPILOT_PACK_GIT:-git+https://github.com/harlananelson/copilot-pack.git}"
+```
+
+Override `COPILOT_PACK_GIT` when the clone lives on another remote. `GIT_TERMINAL_PROMPT=0` keeps headless installs from hanging on credentials. Append `.venv-copilot-pack/bin` at the **end** of `PATH` so the project's own `python` still wins.
+
+### Standard project layout
+
+| Path | Tracked? | Role |
+|---|---|---|
+| `copilot/pack.yaml` | yes | Control file; starts with `extends: ?~/.config/copilot-pack/user.yaml` |
+| `copilot/pack.local.example.yaml` | yes | Example for a machine-local override |
+| `copilot/pack.local.yaml` | no | Machine-local override; may add PHI |
+| `copilot/knowledge/` | no | Split knowledge files to upload |
+| `copilot/_stage/` | no | Staging directory (`--keep-stage` leaves `manifest.json`) |
+| `copilot/pack-report.txt` | no | Size report against Agent Builder caps |
+| `copilot/<archive_stem>.txt` | no | Unsplit archive |
+
+Add this block to the project's `.gitignore` (the template already ships it):
+
+```gitignore
+# copilot-pack: local override (may add PHI) and build output; built where used, never committed
+copilot/pack.local.yaml
+copilot/knowledge/
+copilot/_stage/
+copilot/pack-report.txt
+copilot/<archive_stem>.txt
+```
+
+`copilot-pack` refuses to write when `pack.local.yaml` is present and those paths are not ignored. Keep identity details in `~/.config/copilot-pack/user.yaml`, outside every repository. Use fictional placeholders in tracked files.
+
+### Calling the CLI
+
+From the project root, inside `nix develop`:
+
+```bash
+copilot-pack init --name "Example Project Knowledge"   # scaffold; never overwrites
+copilot-pack --dry-run                                 # stage and report sizes
+copilot-pack                                           # write knowledge files and agent texts
+copilot-pack --dry-run --keep-stage                    # leave _stage/ and _stage/manifest.json
+copilot-pack --no-local                                # tracked, shareable pack (ignore pack.local.yaml)
+copilot-pack --project ~/projects/<proj>
+copilot-pack --config path/to/pack.yaml
+copilot-pack --output-dir DIR
+copilot-pack audit                                     # check repos; default ~/projects
+```
+
+The same commands are available without entering the shell:
+
+```bash
+nix run .#dry-run
+nix run .#pack
+nix run .#init -- --name "Example Project Knowledge"
+nix run .#audit
+```
+
+[`scripts/nix-health-check.sh`](../scripts/nix-health-check.sh) reports whether `copilot-pack` is on `PATH` and whether the PHI-bearing paths are git-ignored whenever `copilot/pack.yaml` is present.

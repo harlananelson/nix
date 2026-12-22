@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # nix-health-check.sh — Diagnostic check for a Nix flake development shell.
 # Checks Nix daemon connectivity, identity/locale, common env-leakage hazards,
-# Python/uv, R/Positron/VS Code wiring, Quarto, ODBC Driver 18, TLS CAs, and keyring.
+# Python/uv, R/Positron/VS Code wiring, Quarto, ODBC Driver 18, TLS CAs, keyring,
+# and copilot-pack PATH/gitignore checks.
 set -euo pipefail
 
 PASS=0
@@ -150,6 +151,46 @@ if command -v python3 >/dev/null 2>&1 && python3 -c 'import keyring' >/dev/null 
   else
     ok "keyring backend: $backend"
   fi
+fi
+
+echo ""
+echo "9. copilot-pack (optional)"
+if [ -f copilot/pack.yaml ]; then
+  if command -v copilot-pack >/dev/null 2>&1; then
+    ok "copilot-pack: $(copilot-pack --version 2>/dev/null || echo installed) ($(command -v copilot-pack))"
+  elif [ -x .venv-copilot-pack/bin/copilot-pack ]; then
+    warn "copilot-pack is installed in .venv-copilot-pack but is not on PATH"
+  else
+    warn "copilot/pack.yaml is present, but copilot-pack is not installed"
+  fi
+
+  if [ -f copilot/pack.local.example.yaml ]; then
+    ok "copilot/pack.local.example.yaml is present"
+  else
+    warn "copilot/pack.local.example.yaml is missing (copy the tracked example before using a local override)"
+  fi
+
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    _cp_stem=$(awk '/^[[:space:]]*archive_stem:/{print $2; exit}' copilot/pack.yaml)
+    _cp_stem=${_cp_stem:-$(basename "$PWD")-copilot-archive}
+    # Probe files inside knowledge/ and _stage/, matching copilot-pack's own git check.
+    for _cp_out in copilot/pack.local.yaml copilot/knowledge/.keep copilot/_stage/.keep copilot/pack-report.txt "copilot/${_cp_stem}.txt"; do
+      if git check-ignore -q "$_cp_out" 2>/dev/null; then
+        ok "git-ignored: $_cp_out"
+      else
+        fail "not git-ignored: $_cp_out (add the copilot-pack ignore block before packing)"
+      fi
+    done
+    unset _cp_stem _cp_out
+  else
+    warn "not inside a Git work tree; skipping copilot-pack gitignore checks"
+  fi
+
+  if [ -f copilot/pack.local.yaml ]; then
+    warn "copilot/pack.local.yaml is present — this machine may build a pack that contains PHI; never commit the override or the outputs"
+  fi
+else
+  echo "  [--]   copilot/pack.yaml not in this project (skipping copilot-pack checks)"
 fi
 
 echo ""

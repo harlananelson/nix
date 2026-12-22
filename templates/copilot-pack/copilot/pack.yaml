@@ -1,0 +1,37 @@
+# Copilot knowledge pack: control file for copilot-pack (reference: its README.md).
+# This file IS the reviewable specification of what the agent knows. Edit here, then from
+# the repository root:
+#   copilot-pack --dry-run      (stage and report sizes)
+#   copilot-pack                (write copilot/knowledge/<stem>_partN.txt)
+# The built output is git-ignored: build it where it is used. On a machine approved for PHI, copy
+# pack.local.example.yaml to pack.local.yaml to add what must not be committed.
+
+extends: ?~/.config/copilot-pack/user.yaml      # identity scrub and tooling-noise filters, shared by every repo on this machine
+
+agent:
+  name: Example Project Knowledge        # Agent Builder cap 30 characters
+  archive_stem: example-copilot-archive
+  title: Example Project Knowledge
+  generated_from: Example Project Knowledge
+  description: |
+    TODO: what this agent knows and who it is for (cap 1,000 characters).
+  instructions: |
+    TODO: how the agent should answer, with the facts it must get right (cap 8,000 characters).
+  starter_prompts:
+    - "TODO: a question a user would ask first"
+
+split:
+  max_tokens: 6000
+  max_files: 20
+
+how_to_read:
+  numbering: |
+    01  project definition
+  key_facts: |
+    TODO: the few facts every answer must respect.
+
+documents:
+  - {path: README.md, as: 01-readme.txt}
+
+edw:
+  enabled: false

@@ -21,7 +21,7 @@ Everything in this repository is distilled from real-world, production-tested fl
 | [Python, `uv`, Packaging & CUDA](docs/python-and-uv.md) | Declarative `withPackages` vs hybrid `uv` `.venv`, namespace-collision fixes, version-drift auto-rebuild, idempotent Bash-array convergence, `unset PYTHONPATH`, `PATH` ordering, `buildPythonApplication` + `makeWrapperArgs`, `.cuda-stubs/` without glibc clashes |
 | [Quarto, Typst & LaTeX](docs/quarto-typst-latex.md) | Wiring `QUARTO_R` & `QUARTO_PYTHON`, surgical Quarto pinning for Pandoc regressions, clearing stale `.quarto/` caches, Typst Nix fonts (`TYPST_FONT_PATHS`), minimal `texlive.combine` |
 | [Databases, Cloud CLIs & Enterprise TLS](docs/databases-cloud-and-tls.md) | SQL Server ODBC Driver 18 (`unixODBCDrivers.msodbcsql18`), project-local vs zero-file ODBC, headless Azure CLI / Entra ID MFA, local PySpark & Databricks Connect, Kubernetes/OpenShift, private/corporate CA TLS bundles |
-| [Tooling, Automation & Editors](docs/tooling-and-automation.md) | Project-local npm prefixes (`nodejs_22` bundles `npm`), pinned Playwright + Chromium via `linkFarm`, preconfigured `tmux` apps & protocol-version pinning, isolated Emacs (`--init-directory`), Docker CLI & shell linting |
+| [Tooling, Automation & Editors](docs/tooling-and-automation.md) | Project-local npm prefixes (`nodejs_22` bundles `npm`), pinned Playwright + Chromium via `linkFarm`, preconfigured `tmux` apps & protocol-version pinning, isolated Emacs (`--init-directory`), Docker CLI & shell linting, `copilot-pack` knowledge packs |
 | [Linux Server Ops & Troubleshooting](docs/troubleshooting-and-ops.md) | Fixing `"I have no name!"` without `LD_PRELOAD`, dead Remote-SSH git askpass sockets, PAM `R_HOME` / `LD_PRELOAD` overrides, `C.UTF-8` locales, recovering a bind-mounted `/nix` store after OS rebuilds, quick-reference troubleshooting table |
 
 ### Ready-to-Use Templates (`templates/`)
@@ -35,12 +35,13 @@ Everything in this repository is distilled from real-world, production-tested fl
 | [`playwright-automation-apps`](templates/playwright-automation-apps/flake.nix) | Pinned Playwright + Chromium via `linkFarm`, shared env across `devShells` and `writeShellApplication` `apps.*`, `checks.*`, and `formatter` |
 | [`python-cli-packaging`](templates/python-cli-packaging/flake.nix) | Packaging a `pyproject.toml` CLI with `buildPythonApplication` + `makeWrapperArgs` for external binaries + `uv` editable `devShell` |
 | [`general-dev-shell`](templates/general-dev-shell/flake.nix) | Everyday workspace shell (`ripgrep`, `fd`, `fzf`, `jq`, `yq-go`, `gh`, `tmux` session helper, `direnv`, project-local npm prefix) |
+| [`copilot-pack`](templates/copilot-pack/flake.nix) | Isolated `uv` install of `copilot-pack`, shared `devShell`/`apps.*` wrappers, standard `copilot/pack.yaml` layout, and PHI-safe gitignore |
 
 ### Operational Scripts (`scripts/`)
 
 | Script | Purpose |
 |---|---|
-| [`scripts/nix-health-check.sh`](scripts/nix-health-check.sh) | Diagnostics for Nix daemon, identity/locale, `PYTHONPATH`/`LD_PRELOAD`/`R_HOME` hazards, ODBC Driver 18, Positron `.nix-bin/R` & `.Renviron`, `QUARTO_R`/`QUARTO_PYTHON`, TLS CA bundle, and keyring |
+| [`scripts/nix-health-check.sh`](scripts/nix-health-check.sh) | Diagnostics for Nix daemon, identity/locale, `PYTHONPATH`/`LD_PRELOAD`/`R_HOME` hazards, ODBC Driver 18, Positron `.nix-bin/R` & `.Renviron`, `QUARTO_R`/`QUARTO_PYTHON`, TLS CA bundle, keyring, and `copilot-pack` gitignore/PATH checks |
 | [`scripts/restore-nix-bind-mount.sh`](scripts/restore-nix-bind-mount.sh) | Re-attaches a persistent `/nix` store (bind mount, `/etc/fstab`, systemd units, `nixbld` users, `nix.conf`, `PATH`) after an OS root-filesystem rebuild |
 | [`scripts/scan-secrets.sh`](scripts/scan-secrets.sh) | Git-aware scanner for leaked hostnames, tokens, and custom private patterns before pushing to a public repo |
 
@@ -53,7 +54,7 @@ Everything in this repository is distilled from real-world, production-tested fl
 3. **Always guard against host & nixpkgs environment leakage.** `unset PYTHONPATH`, `unset LD_PRELOAD`, `unset R_HOME`, and stripping `VSCODE_GIT_*` / `GIT_ASKPASS` eliminate the most baffling cross-environment failures.
 4. **Never use `LD_PRELOAD` with nixpkgs `nss_wrapper` on non-NixOS Linux.** Its newer glibc breaks host binaries launched from your shell. Use a lightweight `whoami` + `USER`/`PS1` shim when NSS cannot resolve your UID.
 5. **Share one environment definition between interactive shells and automation.** Put `env` fragments into a `let`-binding reused by both `devShells.default` and `pkgs.writeShellApplication` `apps.*` so cron/CI runs match interactive sessions byte-for-byte.
-6. **Commit `flake.lock` for reproducibility — and design gracefully when you cannot.** Keep generated files (`.venv/`, `.odbc/`, `.nix-bin/`, `.Renviron`, `.env`) out of git and regenerate them idempotently in `shellHook`.
+6. **Commit `flake.lock` for reproducibility — and design gracefully when you cannot.** Keep generated files (`.venv/`, `.odbc/`, `.nix-bin/`, `.Renviron`, `.env`, `copilot/knowledge/`, `copilot/pack.local.yaml`) out of git and regenerate them idempotently in `shellHook`.
 
 ---
 
