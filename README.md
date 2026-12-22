@@ -37,6 +37,15 @@ Everything in this repository is distilled from real-world, production-tested fl
 | [`general-dev-shell`](templates/general-dev-shell/flake.nix) | Everyday workspace shell (`ripgrep`, `fd`, `fzf`, `jq`, `yq-go`, `gh`, `tmux` session helper, `direnv`, project-local npm prefix) |
 | [`copilot-pack`](templates/copilot-pack/flake.nix) | Isolated `uv` install of `copilot-pack`, shared `devShell`/`apps.*` wrappers, standard `copilot/pack.yaml` layout, and PHI-safe gitignore |
 
+Scaffold any of these from the root flake:
+
+```bash
+nix flake init -t github:harlananelson/nix#copilot-pack
+nix flake init -t github:harlananelson/nix#general-dev-shell
+# `templates.default` is `general-dev-shell`
+nix flake init -t github:harlananelson/nix
+```
+
 ### Operational Scripts (`scripts/`)
 
 | Script | Purpose |
@@ -60,7 +69,20 @@ Everything in this repository is distilled from real-world, production-tested fl
 
 ## Quick Start
 
+This repository has a root [`flake.nix`](flake.nix) (and committed `flake.lock`) so `nix develop` and `nix run` work from the checkout itself. The same isolated `.venv-copilot-pack` installer as [`templates/copilot-pack/`](templates/copilot-pack/flake.nix) puts `copilot-pack` on `PATH`.
+
+This field guide does **not** ship a dummy `copilot/pack.yaml`. From the repo root you can still install the CLI, audit other projects, pack another tree with `--project`, or scaffold a pack here with `init` if you want one:
+
 ```bash
+# Enter this repository's development shell (installs copilot-pack into .venv-copilot-pack)
+nix develop
+
+# copilot-pack from the repo root, without packing this field guide
+copilot-pack audit
+copilot-pack --project ~/projects/<proj> --dry-run
+nix run .#audit
+nix run .#init -- --name "Nix Flakes Field Guide"   # optional scaffold; never overwrites
+
 # Enter a project's development shell
 nix develop
 
@@ -68,6 +90,8 @@ nix develop
 nix develop --pure
 
 # Run a flake app from anywhere
+nix run .#dry-run
+nix run .#pack
 nix run .#my-app -- --help
 
 # Run flake checks (tests, linters, package builds)
@@ -79,3 +103,5 @@ nix flake lock --update-input nixpkgs-cli
 # Auto-activate on `cd` with direnv + nix-direnv
 echo "use flake" > .envrc && direnv allow
 ```
+
+Override the installer with `COPILOT_PACK_CLONE` (default `$HOME/projects/copilot-pack`) or `COPILOT_PACK_GIT`. `.venv-copilot-pack/` is git-ignored.

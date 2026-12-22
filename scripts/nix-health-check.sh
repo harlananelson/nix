@@ -155,15 +155,15 @@ fi
 
 echo ""
 echo "9. copilot-pack (optional)"
-if [ -f copilot/pack.yaml ]; then
-  if command -v copilot-pack >/dev/null 2>&1; then
-    ok "copilot-pack: $(copilot-pack --version 2>/dev/null || echo installed) ($(command -v copilot-pack))"
-  elif [ -x .venv-copilot-pack/bin/copilot-pack ]; then
-    warn "copilot-pack is installed in .venv-copilot-pack but is not on PATH"
-  else
-    warn "copilot/pack.yaml is present, but copilot-pack is not installed"
-  fi
+if command -v copilot-pack >/dev/null 2>&1; then
+  ok "copilot-pack: $(copilot-pack --version 2>/dev/null || echo installed) ($(command -v copilot-pack))"
+elif [ -x .venv-copilot-pack/bin/copilot-pack ]; then
+  warn "copilot-pack is installed in .venv-copilot-pack but is not on PATH"
+elif [ -f copilot/pack.yaml ]; then
+  warn "copilot/pack.yaml is present, but copilot-pack is not installed"
+fi
 
+if [ -f copilot/pack.yaml ]; then
   if [ -f copilot/pack.local.example.yaml ]; then
     ok "copilot/pack.local.example.yaml is present"
   else
@@ -189,7 +189,7 @@ if [ -f copilot/pack.yaml ]; then
   if [ -f copilot/pack.local.yaml ]; then
     warn "copilot/pack.local.yaml is present — this machine may build a pack that contains PHI; never commit the override or the outputs"
   fi
-else
+elif ! command -v copilot-pack >/dev/null 2>&1 && [ ! -x .venv-copilot-pack/bin/copilot-pack ]; then
   echo "  [--]   copilot/pack.yaml not in this project (skipping copilot-pack checks)"
 fi
 

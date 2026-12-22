@@ -325,3 +325,28 @@ fi
 ```
 
 Never commit `.env`; commit `.env.example` with placeholders instead.
+
+---
+
+## 9. Flake Templates (`templates.<name>`)
+
+A library flake can expose starter trees as top-level `templates` (not per-system). Each entry needs a `path` and a `description`; `welcomeText` is optional. `templates.default` is what `nix flake init -t <flake>` copies when no `#name` is given:
+
+```nix
+outputs = { self, nixpkgs, flake-utils }:
+  (flake-utils.lib.eachDefaultSystem (system: { /* apps, devShells, ... */ }))
+  // {
+    templates = {
+      default = self.templates.general-dev-shell;
+      copilot-pack = {
+        path = ./templates/copilot-pack;
+        description = "Isolated uv install of copilot-pack with PHI-safe gitignore";
+      };
+    };
+  };
+```
+
+```bash
+nix flake init -t github:harlananelson/nix#copilot-pack
+nix flake show github:harlananelson/nix
+```
